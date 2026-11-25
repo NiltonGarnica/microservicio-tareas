@@ -1,4 +1,4 @@
-// Chat en la terminal con un modelo de OpenRouter que usa tus herramientas MCP.
+// Chat en la terminal con un modelo de OpenRouter o Gemini que usa tus herramientas MCP.
 //
 // Este programa ES un cliente MCP (hace el papel de Claude Desktop):
 //
@@ -11,24 +11,23 @@
 //	$env:OPENROUTER_API_KEY = "sk-or-..."
 //	go run .\cmd\chat
 //
-// Variables: OPENROUTER_API_KEY (obligatoria), OPENROUTER_MODEL (por defecto
-// openrouter/free), API_BASE_URL (la usa el servidor MCP).
+// Variables (en .env): OPENROUTER_API_KEY y/o GEMINI_API_KEY (al menos una),
+// OPENROUTER_MODEL, GEMINI_MODEL, LLM_ORDEN (por defecto "openrouter,gemini").
+// Si un proveedor se queda sin cupo (429) o falla, el chat cambia solo al otro.
+// Comandos dentro del chat: /proveedor (ver cuál se usa), /usar gemini, /usar openrouter.
 package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"os"
 	"os/exec"
 	"strings"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -54,9 +53,11 @@ type mensaje struct {
 }
 
 type llamada struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Function struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	// Gemini agrega aquí una "firma" que hay que devolver tal cual en la siguiente llamada.
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
+	Function     struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"` // JSON en forma de texto
 	} `json:"function"`
@@ -71,7 +72,7 @@ type herramienta struct {
 	} `json:"function"`
 }
 
-type respuestaOR struct {
+type respuestaLLM struct {
 	Model   string `json:"model"`
 	Choices []struct {
 		Message mensaje `json:"message"`
@@ -86,19 +87,18 @@ func main() {
 	servidor := flag.String("servidor", `bin\mcp-tareas.exe`, "ruta del ejecutable del servidor MCP")
 	flag.Parse()
 
-	clave := config.Obtener("OPENROUTER_API_KEY", "")
-	if clave == "" {
-		log.Fatal(`falta OPENROUTER_API_KEY. En PowerShell: $env:OPENROUTER_API_KEY = "sk-or-..."`)
+	proveedores := cargarProveedores()
+	if len(proveedores) == 0 {
+		log.Fatal("falta una API key: pon OPENROUTER_API_KEY y/o GEMINI_API_KEY en el archivo .env")
 	}
-	modelo := config.Obtener("OPENROUTER_MODEL", "openrouter/free")
-	urlOR := config.Obtener("OPENROUTER_URL", "https://openrouter.ai/api/v1/chat/completions")
+	actual := 0 // índice del proveedor que se está usando
 
 	ctx := context.Background()
 
 	// 1) Iniciar el servidor MCP por stdio y conectarse (igual que Claude Desktop).
 	cmd := exec.Command(*servidor)
 	cmd.Stderr = io.Discard // los logs del servidor no ensucian el chat
-	cliente := mcp.NewClient(&mcp.Implementation{Name: "chat-openrouter", Version: "1.0.0"}, nil)
+	cliente := mcp.NewClient(&mcp.Implementation{Name: "chat-mcp", Version: "1.0.0"}, nil)
 	sesion, err := cliente.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {
 		log.Fatalf("no se pudo iniciar el servidor MCP %q (¿lo compilaste con go build -o bin\\mcp-tareas.exe .\\cmd\\mcp?): %v", *servidor, err)
@@ -122,7 +122,12 @@ func main() {
 		nombres = append(nombres, t.Name)
 	}
 
-	fmt.Printf("Modelo: %s\nHerramientas MCP: %s\nEscribe tu pregunta (o 'salir').\n", modelo, strings.Join(nombres, ", "))
+	var disponibles []string
+	for _, p := range proveedores {
+		disponibles = append(disponibles, p.Nombre+" ("+p.Modelo+")")
+	}
+	fmt.Printf("Proveedores: %s\nUsando: %s\nHerramientas MCP: %s\nEscribe tu pregunta, /usar <proveedor>, /proveedor o 'salir'.\n",
+		strings.Join(disponibles, " -> "), proveedores[actual].Nombre, strings.Join(nombres, ", "))
 
 	historial := []mensaje{{Role: "system", Content: instrucciones}}
 	entrada := bufio.NewScanner(os.Stdin)
@@ -139,14 +144,42 @@ func main() {
 		if texto == "salir" {
 			return
 		}
+		// Comandos del switch manual.
+		if texto == "/proveedor" {
+			fmt.Printf("Usando %s con el modelo %s\n", proveedores[actual].Nombre, proveedores[actual].Modelo)
+			continue
+		}
+		if nombre, ok := strings.CutPrefix(texto, "/usar "); ok {
+			encontrado := false
+			for i, p := range proveedores {
+				if p.Nombre == strings.TrimSpace(nombre) {
+					actual, encontrado = i, true
+					fmt.Printf("Ahora usando %s (%s)\n", p.Nombre, p.Modelo)
+				}
+			}
+			if !encontrado {
+				fmt.Println("Ese proveedor no está configurado (revisa su API key en .env)")
+			}
+			continue
+		}
+
+		inicio := len(historial) // para deshacer la pregunta si todo falla
 		historial = append(historial, mensaje{Role: "user", Content: texto})
 
 		// 3) Bucle: el modelo puede pedir varias herramientas antes de responder.
 		for paso := 0; paso < 6; paso++ {
-			resp, err := preguntar(ctx, urlOR, clave, modelo, historial, herramientas)
+			resp, err := preguntarConReintentos(ctx, proveedores[actual], historial, herramientas)
+
+			// Switch automático: si este proveedor no tiene cupo o falla, probar el siguiente.
+			for intentos := 1; err != nil && convieneCambiar(err) && intentos < len(proveedores); intentos++ {
+				anterior := proveedores[actual].Nombre
+				actual = (actual + 1) % len(proveedores)
+				fmt.Printf("  [switch] %s falló (%v)\n  [switch] cambiando a %s\n", anterior, err, proveedores[actual].Nombre)
+				resp, err = preguntarConReintentos(ctx, proveedores[actual], historial, herramientas)
+			}
 			if err != nil {
 				fmt.Println("ERROR:", err)
-				historial = historial[:len(historial)-1] // descartar la pregunta fallida
+				historial = historial[:inicio] // descartar la pregunta fallida
 				break
 			}
 			historial = append(historial, resp)
@@ -163,46 +196,6 @@ func main() {
 			}
 		}
 	}
-}
-
-// preguntar envía el historial y las herramientas a OpenRouter.
-func preguntar(ctx context.Context, urlOR, clave, modelo string, historial []mensaje, herramientas []herramienta) (mensaje, error) {
-	cuerpo, _ := json.Marshal(map[string]any{
-		"model":    modelo,
-		"messages": historial,
-		"tools":    herramientas,
-	})
-	ctx, cancelar := context.WithTimeout(ctx, 90*time.Second)
-	defer cancelar()
-
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, urlOR, bytes.NewReader(cuerpo))
-	req.Header.Set("Authorization", "Bearer "+clave)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Title", "microservicio-tareas")
-
-	r, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return mensaje{}, fmt.Errorf("no se pudo conectar con OpenRouter: %w", err)
-	}
-	defer r.Body.Close()
-	datos, _ := io.ReadAll(r.Body)
-
-	var resp respuestaOR
-	if err := json.Unmarshal(datos, &resp); err != nil {
-		return mensaje{}, fmt.Errorf("OpenRouter respondió %d: %s", r.StatusCode, string(datos))
-	}
-	if resp.Error != nil {
-		return mensaje{}, fmt.Errorf("OpenRouter respondió %d: %s", r.StatusCode, resp.Error.Message)
-	}
-	if len(resp.Choices) == 0 {
-		return mensaje{}, fmt.Errorf("OpenRouter no devolvió respuesta: %s", string(datos))
-	}
-	m := resp.Choices[0].Message
-	m.Role = "assistant"
-	if resp.Model != "" && len(m.ToolCalls) == 0 {
-		fmt.Printf("[modelo usado: %s]\n", resp.Model)
-	}
-	return m, nil
 }
 
 // ejecutar llama a la herramienta en el servidor MCP y devuelve el texto resultante.
