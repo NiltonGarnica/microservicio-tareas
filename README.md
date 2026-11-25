@@ -258,6 +258,23 @@ campos de la API: `nombre → name`, `codigo → code`, `responsable_id → owne
 `codigo`, `responsable_id` y `creado_por_id` se agregaron porque en el modelo de 7 tablas son
 obligatorios.
 
+Además, para que la IA tenga **CRUD completo sobre las 7 tablas**, hay herramientas genéricas
+(`cmd/mcp/genericas.go`):
+
+| Herramienta | Parámetros | Endpoint |
+|---|---|---|
+| `describir_api` | — | (lista recursos, campos, obligatorios y filtros, sacados de `recursos.go`) |
+| `listar` | `recurso`, `filtros` (opcional) | `GET /api/v1/<recurso>` |
+| `obtener` | `recurso`, `id` | `GET /api/v1/<recurso>/{id}` |
+| `crear` | `recurso`, `datos` | `POST /api/v1/<recurso>` |
+| `actualizar` | `recurso`, `id`, `datos` | `PATCH /api/v1/<recurso>/{id}` |
+| `eliminar` | `recurso`, `id` | `DELETE /api/v1/<recurso>/{id}` |
+| `miembros` | `proyecto_id`, `accion` (listar/agregar/cambiar_rol/quitar), `usuario_id`, `rol` | `/api/v1/project/{id}/member` |
+
+`recurso` es uno de: `role`, `user`, `project`, `task`, `equipment`, `equipment-category`.
+Son pocas herramientas genéricas (y no 34) porque los modelos pequeños se confunden con listas largas.
+En `cmd/chat`, `eliminar` y `miembros → quitar` **piden confirmación (s/n)** antes de ejecutarse.
+
 Si la API Go está apagada o devuelve un error (404, 409...), la herramienta responde con
 `isError: true` y el mensaje de la API, para que el asistente se lo explique al usuario.
 

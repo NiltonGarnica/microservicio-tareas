@@ -78,6 +78,9 @@ func main() {
 		Description: "Lista tareas, con filtros opcionales por proyecto y estado. Llama a GET /api/v1/task.",
 	}, listarTareas)
 
+	// CRUD completo sobre los 7 recursos (ver genericas.go).
+	registrarGenericas(servidor)
+
 	log.Printf("servidor MCP 'tareas-mcp' iniciado por stdio; API Go: %s", apiBase)
 	if err := servidor.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		log.Fatal(err)

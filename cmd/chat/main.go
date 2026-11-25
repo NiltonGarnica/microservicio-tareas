@@ -35,10 +35,14 @@ import (
 	"github.com/NiltonGarnica/microservicio-tareas/internal/config"
 )
 
-const instrucciones = `Eres un asistente que gestiona proyectos y tareas de un microservicio.
-Usa SIEMPRE las herramientas disponibles para consultar o crear datos; nunca inventes IDs ni resultados.
+const instrucciones = `Eres un asistente que administra un microservicio con 7 tablas:
+roles (role), usuarios (user), proyectos (project), tareas (task), equipos (equipment),
+categorías de equipo (equipment-category) y miembros de proyecto (herramienta miembros).
+Usa SIEMPRE las herramientas para consultar, crear, modificar o eliminar; nunca inventes IDs ni resultados.
+Si no sabes qué campos lleva un recurso, llama primero a describir_api.
+Para ver "todas las tablas", llama a describir_api y luego a listar en cada recurso.
 Si una herramienta devuelve un error, explícalo al usuario con claridad.
-Los estados de una tarea son: pendiente, en_progreso, completada. Responde en español y de forma breve.`
+Responde en español y de forma breve.`
 
 // ---------- Formato de mensajes de la API de OpenRouter (compatible con OpenAI) ----------
 
@@ -154,7 +158,7 @@ func main() {
 
 			// 4) Ejecutar en el servidor MCP cada herramienta que pidió el modelo.
 			for _, ll := range resp.ToolCalls {
-				resultado := ejecutar(ctx, sesion, ll)
+				resultado := ejecutar(ctx, sesion, ll, entrada)
 				historial = append(historial, mensaje{Role: "tool", ToolCallID: ll.ID, Content: resultado})
 			}
 		}
@@ -202,7 +206,7 @@ func preguntar(ctx context.Context, urlOR, clave, modelo string, historial []men
 }
 
 // ejecutar llama a la herramienta en el servidor MCP y devuelve el texto resultante.
-func ejecutar(ctx context.Context, sesion *mcp.ClientSession, ll llamada) string {
+func ejecutar(ctx context.Context, sesion *mcp.ClientSession, ll llamada, entrada *bufio.Scanner) string {
 	args := map[string]any{}
 	if strings.TrimSpace(ll.Function.Arguments) != "" {
 		if err := json.Unmarshal([]byte(ll.Function.Arguments), &args); err != nil {
@@ -210,6 +214,14 @@ func ejecutar(ctx context.Context, sesion *mcp.ClientSession, ll llamada) string
 		}
 	}
 	fmt.Printf("  [MCP] %s %s\n", ll.Function.Name, ll.Function.Arguments)
+
+	// Las acciones que borran datos piden confirmación a la persona.
+	if ll.Function.Name == "eliminar" || (ll.Function.Name == "miembros" && args["accion"] == "quitar") {
+		fmt.Print("  ¿Confirmas esta eliminación? (s/n): ")
+		if !entrada.Scan() || strings.ToLower(strings.TrimSpace(entrada.Text())) != "s" {
+			return "El usuario CANCELÓ la eliminación; no se borró nada."
+		}
+	}
 
 	res, err := sesion.CallTool(ctx, &mcp.CallToolParams{Name: ll.Function.Name, Arguments: args})
 	if err != nil {
