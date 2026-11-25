@@ -1,0 +1,8 @@
+# Binarios y archivos temporales
+bin/
+tmp/
+*.exe
+air-errores.log
+
+# Variables locales (copiar desde .env.example)
+.env

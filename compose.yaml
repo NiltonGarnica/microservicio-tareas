@@ -1,0 +1,42 @@
+# Levanta PostgreSQL y PostgREST para desarrollo local.
+# Uso (PowerShell, en la carpeta del proyecto):  docker compose up -d
+# Los valores ${...} se leen del archivo .env (copia .env.example a .env).
+
+services:
+  db:
+    image: postgres:16
+    container_name: tareas-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tareas}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_dev}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Almacenamiento persistente: los datos sobreviven a "docker compose down".
+      - pgdata:/var/lib/postgresql/data
+      # Scripts que se ejecutan solo la primera vez (volumen vacío).
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-tareas}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  postgrest:
+    image: postgrest/postgrest:v12.2.3
+    container_name: tareas-postgrest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Se conecta como "authenticator" (contraseña definida en db/init/01_esquema.sql).
+      PGRST_DB_URI: postgres://authenticator:authenticator_dev@db:5432/${POSTGRES_DB:-tareas}
+      PGRST_DB_SCHEMAS: api
+      PGRST_DB_ANON_ROLE: web_anon
+      PGRST_SERVER_PORT: 3000
+    ports:
+      - "${POSTGREST_PORT:-3000}:3000"
+
+volumes:
+  pgdata:
