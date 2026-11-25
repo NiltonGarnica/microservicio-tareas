@@ -66,7 +66,7 @@ microservicio-tareas/
 ├── cmd/
 │   ├── api/main.go           # arranca el microservicio REST (lo ejecuta Air)
 │   ├── mcp/main.go           # servidor MCP por stdio (3 herramientas)
-│   ├── chat/main.go          # cliente MCP + modelo de OpenRouter (chat en la terminal)
+│   ├── chat/                 # cliente MCP + OpenRouter/Gemini con switch (chat en la terminal)
 │   └── mcp-prueba/main.go    # cliente MCP de prueba: lista herramientas y llama una
 ├── internal/
 │   ├── api/
@@ -320,26 +320,49 @@ claude mcp add tareas -e API_BASE_URL=http://localhost:8080/api/v1 -- "C:\ruta\a
 8. La respuesta vuelve por el mismo camino; el servidor MCP la envía como texto por la salida estándar.
 9. El modelo lee el resultado y responde en lenguaje natural («El proyecto 1 tiene 2 tareas pendientes: …»).
 
-### Usar un modelo gratis de OpenRouter en vez de Claude
+### Usar OpenRouter o Gemini en vez de Claude (con switch automático)
 
 `cmd/chat` es un **cliente MCP propio**: hace lo mismo que Claude Desktop, pero el «cerebro»
-es un modelo de OpenRouter. Lanza `mcp-tareas.exe`, le pide sus herramientas, se las pasa al
-modelo y ejecuta las que el modelo pida.
+es un modelo de **OpenRouter** o de **Gemini**. Lanza `mcp-tareas.exe`, le pide sus herramientas,
+se las pasa al modelo y ejecuta las que el modelo pida.
+
+Configuración en `.env` (al menos una clave):
+
+```
+OPENROUTER_API_KEY=sk-or-...
+OPENROUTER_MODEL=openrouter/free
+GEMINI_API_KEY=...
+GEMINI_MODEL=gemini-flash-latest
+LLM_ORDEN=openrouter,gemini
+```
+
+**Switch automático:** si el proveedor actual responde 429 (sin cupo), 402, 5xx o no se puede
+conectar, el chat pasa al siguiente de `LLM_ORDEN` y lo avisa:
+
+```
+> muéstrame los roles
+  [switch] openrouter falló (openrouter respondió 429: Rate limit exceeded: free-models-per-day)
+  [switch] cambiando a gemini
+  [MCP] listar {"recurso":"role"}
+[gemini · gemini-flash-latest]
+Hay 2 roles: ...
+```
+
+Comandos dentro del chat: `/proveedor` (cuál se usa), `/usar gemini`, `/usar openrouter`.
+
+OpenRouter usa el formato de OpenAI (`/chat/completions` con `tools`, en `cmd/chat/proveedores.go`).
+Gemini usa su **API nativa** (`models/<modelo>:generateContent` con la key en el header
+`x-goog-api-key`, en `cmd/chat/gemini.go`), porque las keys nuevas de AI Studio (formato `AQ.`)
+no funcionan en su endpoint compatible con OpenAI. El chat guarda el historial en formato OpenAI
+y `gemini.go` lo traduce (`functionCall` / `functionResponse`) y devuelve la «firma»
+(`thoughtSignature`) que Gemini adjunta a cada llamada de herramienta.
 
 ```powershell
 go build -o bin\mcp-tareas.exe .\cmd\mcp
-$env:OPENROUTER_API_KEY = "sk-or-..."          # o ponla en .env
-$env:OPENROUTER_MODEL   = "openrouter/free"    # opcional; es el valor por defecto
 go run .\cmd\chat
-> muéstrame las tareas pendientes del proyecto 1
-  [MCP] listar_tareas {"proyecto_id":1,"estado":"pendiente"}
-El proyecto 1 tiene 1 tarea pendiente: ...
 ```
 
 Las líneas `[MCP]` muestran qué herramienta eligió el modelo y con qué argumentos.
-Los modelos gratis a veces fallan al usar herramientas; si pasa, prueba otro modelo
-que soporte *tools* (búscalo en openrouter.ai/models con el filtro de herramientas y
-ponlo en `OPENROUTER_MODEL`).
 
 ## 10. Demostración guiada
 
