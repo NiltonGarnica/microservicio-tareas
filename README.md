@@ -1,0 +1,362 @@
+# Microservicio de tareas (Go + PostgREST + PostgreSQL + MCP)
+
+Práctica universitaria: un microservicio en Go que gestiona **usuarios, roles, proyectos,
+tareas y equipamiento** sobre un modelo de **7 tablas**, con un CRUD por tabla y un
+**servidor MCP** que permite a un asistente de IA usar los mismos endpoints.
+
+## 1. Arquitectura
+
+```mermaid
+flowchart LR
+    C[Cliente HTTP<br/>PowerShell / Postman] -->|JSON /api/v1| G[Microservicio Go<br/>:8080]
+    A[Cliente MCP<br/>Claude Desktop] -->|stdio| M[Servidor MCP<br/>mcp-tareas.exe]
+    M -->|HTTP /api/v1| G
+    G -->|HTTP /tabla?id=eq.N| P[PostgREST<br/>:3000]
+    P -->|SQL| D[(PostgreSQL<br/>:5432<br/>esquema api)]
+```
+
+| Pieza | Qué hace |
+|---|---|
+| **PostgreSQL** | Guarda los datos y hace cumplir las reglas: claves primarias, foráneas, `UNIQUE`, `CHECK`, `ON DELETE RESTRICT`. |
+| **PostgREST** | Convierte cada tabla del esquema `api` en un endpoint HTTP (`/tasks`, `/roles`...). No tiene reglas de negocio. |
+| **Microservicio Go** | Publica la API oficial bajo `/api/v1` con los nombres de la práctica (`/task`, `/user`...), valida la entrada, traduce errores de PostgreSQL a códigos HTTP claros y llama a PostgREST. |
+| **Air** | En desarrollo, recompila y reinicia el microservicio Go cada vez que guardas un `.go`. |
+| **Servidor MCP** | Ofrece herramientas (`crear_proyecto`, `crear_tarea`, `listar_tareas`) a un asistente. Cada herramienta llama a la API Go. |
+
+- Petición normal: **cliente → API Go → PostgREST → PostgreSQL**
+- Desde un asistente: **cliente MCP → servidor MCP → API Go → PostgREST → PostgreSQL**
+
+El modelo de datos y sus cardinalidades están en [docs/modelo-er.md](docs/modelo-er.md).
+
+### Alcance y preguntas pendientes
+
+El alcance implementado son las **7 tablas del diagrama**: `roles`, `users`, `projects`,
+`project_members`, `tasks`, `equipment_categories` y `equipments`. Las cinco entidades de la
+práctica (usuarios, roles, proyectos, tareas y equipamiento) tienen sus rutas originales; las
+dos tablas de apoyo (categorías de equipo y miembros de proyecto) tienen rutas propias.
+
+En los apuntes también aparecen **productos** y **planillas**, pero todavía falta definir qué representan.
+Preguntas pendientes para el ingeniero:
+
+- **Productos:** ¿son entregables de un proyecto, artículos de inventario (como el equipamiento) o algo que se vende? ¿Con qué entidad se relacionan y con qué cardinalidad?
+- **Planillas:** ¿son planillas de sueldos de usuarios, hojas de horas por tarea o formularios? ¿Qué campos tienen y quién las crea?
+- ¿Deben ser CRUD nuevos (6.º y 7.º) o atributos/relaciones de las entidades actuales?
+
+## 2. Requisitos (Windows)
+
+| Herramienta | Versión | Comprobar |
+|---|---|---|
+| Go | 1.24 o superior | `go version` |
+| Docker Desktop (con Docker Compose) | reciente | `docker compose version` |
+| Air | última | `air -v` |
+| Node.js (opcional, solo para MCP Inspector) | 18+ | `node -v` |
+
+Instalar Air (una sola vez):
+
+```powershell
+go install github.com/air-verse/air@latest
+# Si "air" no se reconoce, agrega la carpeta de binarios de Go al PATH de esta sesión:
+$env:Path += ";$(go env GOPATH)\bin"
+```
+
+## 3. Estructura de carpetas
+
+```
+microservicio-tareas/
+├── cmd/
+│   ├── api/main.go           # arranca el microservicio REST (lo ejecuta Air)
+│   ├── mcp/main.go           # servidor MCP por stdio (3 herramientas)
+│   ├── chat/main.go          # cliente MCP + modelo de OpenRouter (chat en la terminal)
+│   └── mcp-prueba/main.go    # cliente MCP de prueba: lista herramientas y llama una
+├── internal/
+│   ├── api/
+│   │   ├── recursos.go       # mapa ruta -> tabla y campos de cada recurso
+│   │   ├── handlers.go       # operaciones CRUD (34 rutas) y miembros de proyecto
+│   │   ├── validacion.go     # validación de IDs, JSON y filtros
+│   │   ├── errores.go        # traducción de errores de PostgreSQL a HTTP
+│   │   └── handlers_test.go  # pruebas automáticas
+│   ├── postgrest/cliente.go  # cliente HTTP hacia PostgREST
+│   └── config/config.go      # lectura de .env y variables de entorno
+├── db/init/01_esquema.sql    # 7 tablas, enums, triggers y permisos de PostgREST
+├── docs/
+│   ├── modelo-er.md          # diagrama entidad-relación (Mermaid)
+│   ├── defensa.md            # guía para la defensa oral
+│   └── claude_desktop_config.ejemplo.json
+├── scripts/demo.ps1          # demostración guiada de extremo a extremo
+├── compose.yaml              # PostgreSQL + PostgREST
+├── .air.toml                 # configuración de Air para Windows
+├── .env.example              # variables de entorno de ejemplo
+├── go.mod
+└── README.md
+```
+
+## 4. Puertos
+
+| Proceso | Puerto | URL |
+|---|---|---|
+| PostgreSQL (contenedor `tareas-db`) | 5432 | `postgres://postgres:postgres_dev@localhost:5432/tareas` |
+| PostgREST (contenedor `tareas-postgrest`) | 3000 | http://localhost:3000 |
+| Microservicio Go (Air) | 8080 | http://localhost:8080/api/v1 |
+| Servidor MCP | — (stdio, sin puerto) | lo inicia el cliente MCP |
+
+Si ya tienes PostgreSQL instalado en Windows usando el 5432, cambia `POSTGRES_PORT=5433` en `.env`.
+
+## 5. Instalación (una sola vez)
+
+En PowerShell, dentro de la carpeta del proyecto:
+
+```powershell
+Copy-Item .env.example .env
+go mod tidy                  # descarga el SDK de MCP y genera go.sum
+go build ./...               # comprueba que todo compila
+```
+
+## 6. Ejecución: qué corre en cada terminal
+
+**Terminal 1 — base de datos y PostgREST**
+
+```powershell
+docker compose up -d
+docker compose ps            # ambos servicios deben estar "running" / "healthy"
+Invoke-RestMethod http://localhost:3000/roles   # debe devolver una lista vacía
+```
+
+Para ver los registros: `docker compose logs -f postgrest`.
+
+**Terminal 2 — microservicio Go con Air**
+
+```powershell
+air
+```
+
+Verás `API Go escuchando en http://localhost:8080/api/v1` y una línea por cada petición.
+Si editas un `.go` y guardas, Air recompila y reinicia solo.
+
+**Terminal 3 — pruebas y demostración**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\demo.ps1
+```
+
+**Servidor MCP:** no necesita terminal propia; lo inicia el cliente MCP (ver sección 9).
+
+Detener todo: `Ctrl+C` en la terminal de Air y `docker compose down` (los datos se conservan
+en el volumen `pgdata`). Para **borrar los datos** y volver a ejecutar el SQL de inicialización:
+`docker compose down -v`.
+
+## 7. API REST
+
+Base: `http://localhost:8080/api/v1`
+
+| Recurso | Ruta | Tabla | Campos que acepta (\* = obligatorio al crear) |
+|---|---|---|---|
+| Roles | `/role` | `roles` | `name`\*, `description` |
+| Usuarios | `/user` | `users` | `role_id`\*, `email`\*, `password`\*, `first_name`\*, `last_name`\*, `is_active` |
+| Proyectos | `/project` | `projects` | `name`\*, `code`\*, `owner_id`\*, `description`, `start_date`, `end_date`, `is_active` |
+| Tareas | `/task` | `tasks` | `title`\*, `project_id`\*, `created_by_user_id`\*, `assigned_to_user_id`, `description`, `status`, `priority`, `due_date` |
+| Equipamiento | `/equipment` | `equipments` | `category_id`\*, `asset_tag`\*, `brand`\*, `model`\*, `current_user_id`, `serial_number`, `specs` (objeto JSON), `status`, `purchase_date` |
+| Categorías de equipo | `/equipment-category` | `equipment_categories` | `name`\*, `description` |
+| Miembros de proyecto | `/project/{id}/member` | `project_members` | `user_id`\*, `role` |
+
+- Fechas en formato `AAAA-MM-DD`. Los campos `id`, `created_at`, `updated_at`, `completed_at` y `joined_at` los pone la base de datos.
+- `password` se envía en texto plano; PostgreSQL guarda el hash bcrypt en `password_hash` y **la API nunca lo devuelve**.
+- Valores válidos: `status` de tarea `pendiente | en_progreso | completada`; `priority` `baja | media | alta`;
+  `status` de equipo `disponible | asignado | en_mantenimiento | de_baja`; `role` de miembro `lider | miembro | observador`.
+
+Los 6 recursos con `id` simple tienen estas 5 rutas cada uno → **6 × 5 = 30**:
+
+| Operación CRUD | Método y ruta | Respuesta correcta |
+|---|---|---|
+| **C**reate | `POST /api/v1/<recurso>` | `201` + registro con su `id` generado |
+| **R**ead (lista) | `GET /api/v1/<recurso>` | `200` + lista ordenada por `id` |
+| **R**ead (uno) | `GET /api/v1/<recurso>/{id}` | `200` + registro |
+| **U**pdate | `PATCH /api/v1/<recurso>/{id}` | `200` + registro modificado |
+| **D**elete | `DELETE /api/v1/<recurso>/{id}` | `200` + registro eliminado |
+
+`project_members` no tiene `id` (su clave es `project_id + user_id`), así que usa 4 rutas anidadas → **total 34**:
+
+| Operación | Método y ruta |
+|---|---|
+| Agregar miembro | `POST /api/v1/project/{id}/member` |
+| Listar miembros | `GET /api/v1/project/{id}/member` |
+| Cambiar su rol | `PATCH /api/v1/project/{id}/member/{user_id}` |
+| Quitarlo | `DELETE /api/v1/project/{id}/member/{user_id}` |
+
+Listar y consultar por ID **son la misma operación de CRUD (Read)** en dos formas: una devuelve
+todos los registros y la otra uno solo. Por eso hay 5 rutas pero 4 letras en CRUD.
+
+Filtros opcionales en las listas:
+
+| Ruta | Filtros |
+|---|---|
+| `GET /api/v1/task` | `project_id`, `status`, `priority`, `assigned_to_user_id` |
+| `GET /api/v1/equipment` | `category_id`, `current_user_id`, `status` |
+| `GET /api/v1/user` | `role_id`, `is_active` |
+| `GET /api/v1/project` | `owner_id`, `is_active` |
+
+Ejemplo: `GET /api/v1/task?project_id=3&status=pendiente`.
+
+### Códigos de error
+
+Todas las respuestas de error tienen la forma `{"error": "...", "detalle": "..."}`.
+
+| Código | Cuándo |
+|---|---|
+| `400` Datos inválidos | ID no numérico o ≤ 0, JSON mal formado, campo desconocido, campo obligatorio ausente o vacío, texto más largo que el `varchar`, valor de enum no válido, fecha mal escrita, contraseña de menos de 8 caracteres, `end_date` anterior a `start_date`, `PATCH` sin campos |
+| `404` No encontrado | No existe un registro con ese ID |
+| `409` Conflicto | Valor duplicado (`email`, `code`, `asset_tag`, `serial_number`, nombre de rol o categoría, mismo miembro dos veces) o clave foránea: referencia a un registro que no existe, o borrado de un registro que todavía está referenciado |
+| `503` Servicio no disponible | PostgREST está apagado o no responde |
+| `405` Método no permitido | Por ejemplo `PUT` (la API usa `PATCH`) |
+
+`PATCH` y `DELETE` siempre envían a PostgREST el filtro `id=eq.<id>`, así que solo pueden
+afectar al registro indicado.
+
+### Ejemplos rápidos en PowerShell
+
+```powershell
+$api = "http://localhost:8080/api/v1"
+$json = "application/json; charset=utf-8"
+
+$rol = Invoke-RestMethod -Method Post -Uri "$api/role" -ContentType $json -Body '{"name":"admin"}'
+$rol.id
+
+$cuerpo = @{ role_id = $rol.id; email = "ana@usfa.edu.bo"; password = "secreto123"; first_name = "Ana"; last_name = "Lopez" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$api/user" -ContentType $json -Body $cuerpo
+
+Invoke-RestMethod "$api/task?project_id=1&status=pendiente"
+Invoke-RestMethod -Method Patch -Uri "$api/task/1" -ContentType $json -Body '{"status":"completada"}'
+Invoke-RestMethod -Method Delete -Uri "$api/task/1"
+```
+
+## 8. Pruebas automáticas
+
+```powershell
+go test ./...
+```
+
+Las pruebas usan un PostgREST simulado y verifican: creación con ID, filtro `id=eq.N` en `PATCH`,
+`404`, `409`, `400`, filtros de tareas, que `password` viaja a `password_hash` y nunca se pide de
+vuelta, la clave compuesta de miembros y `503` con PostgREST apagado.
+
+## 9. Servidor MCP
+
+**SDK elegido:** [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk),
+el SDK oficial de MCP para Go (`go.mod` fija la v1.2.0, que funciona con Go 1.24). Permite declarar cada
+herramienta como una función Go normal; el SDK genera el JSON Schema de los parámetros a partir del struct.
+
+Herramientas:
+
+| Herramienta | Parámetros | Endpoint que llama |
+|---|---|---|
+| `crear_proyecto` | `nombre`, `codigo`, `responsable_id`, `descripcion` (opcional) | `POST /api/v1/project` |
+| `crear_tarea` | `titulo`, `proyecto_id`, `creado_por_id`, `usuario_id` (opcional), `prioridad` (opcional) | `POST /api/v1/task` |
+| `listar_tareas` | `proyecto_id` (opcional), `estado` (opcional) | `GET /api/v1/task` |
+
+Los parámetros están en español (como en el enunciado) y el servidor MCP los traduce a los
+campos de la API: `nombre → name`, `codigo → code`, `responsable_id → owner_id`,
+`creado_por_id → created_by_user_id`, `usuario_id → assigned_to_user_id`, `estado → status`.
+`codigo`, `responsable_id` y `creado_por_id` se agregaron porque en el modelo de 7 tablas son
+obligatorios.
+
+Si la API Go está apagada o devuelve un error (404, 409...), la herramienta responde con
+`isError: true` y el mensaje de la API, para que el asistente se lo explique al usuario.
+
+### Compilar
+
+```powershell
+go build -o bin\mcp-tareas.exe .\cmd\mcp
+```
+
+### Probar sin un asistente (con la API Go corriendo)
+
+```powershell
+go run .\cmd\mcp-prueba -servidor bin\mcp-tareas.exe -proyecto 1 -estado pendiente
+```
+
+Inicia el servidor por stdio, lista las 3 herramientas y ejecuta `listar_tareas`.
+
+Alternativa visual (requiere Node.js): `npx @modelcontextprotocol/inspector .\bin\mcp-tareas.exe`
+
+### Conectar Claude Desktop (Windows)
+
+1. Abre `%APPDATA%\Claude\claude_desktop_config.json` (o en Claude Desktop: *Settings → Developer → Edit Config*).
+2. Copia el contenido de [docs/claude_desktop_config.ejemplo.json](docs/claude_desktop_config.ejemplo.json)
+   y cambia la ruta por la **ruta absoluta** de tu `bin\mcp-tareas.exe` (con `\\` en JSON).
+3. Reinicia Claude Desktop. Las herramientas aparecen en el menú de herramientas del chat.
+
+Con Claude Code (CLI) el equivalente es:
+
+```powershell
+claude mcp add tareas -e API_BASE_URL=http://localhost:8080/api/v1 -- "C:\ruta\al\proyecto\bin\mcp-tareas.exe"
+```
+
+### ¿Qué pasa con «Muéstrame las tareas pendientes del proyecto 1»?
+
+1. El cliente MCP (Claude Desktop) ya inició `mcp-tareas.exe` al arrancar y le pidió la lista de herramientas (`tools/list`).
+2. El modelo lee la petición y las descripciones de las herramientas, y decide llamar a
+   `listar_tareas` con `{"proyecto_id": 1, "estado": "pendiente"}`.
+3. El cliente envía un mensaje JSON-RPC `tools/call` por la entrada estándar (stdio) del proceso MCP.
+4. El SDK valida los argumentos contra el esquema y ejecuta la función `listarTareas` en Go.
+5. Esa función hace `GET http://localhost:8080/api/v1/task?project_id=1&status=pendiente`.
+6. La API Go valida los filtros y llama a PostgREST: `GET /tasks?project_id=eq.1&status=eq.pendiente&order=id.asc&select=*`.
+7. PostgREST ejecuta el `SELECT` en PostgreSQL con el rol `web_anon` y devuelve JSON.
+8. La respuesta vuelve por el mismo camino; el servidor MCP la envía como texto por la salida estándar.
+9. El modelo lee el resultado y responde en lenguaje natural («El proyecto 1 tiene 2 tareas pendientes: …»).
+
+### Usar un modelo gratis de OpenRouter en vez de Claude
+
+`cmd/chat` es un **cliente MCP propio**: hace lo mismo que Claude Desktop, pero el «cerebro»
+es un modelo de OpenRouter. Lanza `mcp-tareas.exe`, le pide sus herramientas, se las pasa al
+modelo y ejecuta las que el modelo pida.
+
+```powershell
+go build -o bin\mcp-tareas.exe .\cmd\mcp
+$env:OPENROUTER_API_KEY = "sk-or-..."          # o ponla en .env
+$env:OPENROUTER_MODEL   = "openrouter/free"    # opcional; es el valor por defecto
+go run .\cmd\chat
+> muéstrame las tareas pendientes del proyecto 1
+  [MCP] listar_tareas {"proyecto_id":1,"estado":"pendiente"}
+El proyecto 1 tiene 1 tarea pendiente: ...
+```
+
+Las líneas `[MCP]` muestran qué herramienta eligió el modelo y con qué argumentos.
+Los modelos gratis a veces fallan al usar herramientas; si pasa, prueba otro modelo
+que soporte *tools* (búscalo en openrouter.ai/models con el filtro de herramientas y
+ponlo en `OPENROUTER_MODEL`).
+
+## 10. Demostración guiada
+
+Con la Terminal 1 (`docker compose up -d`) y la Terminal 2 (`air`) en marcha:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\demo.ps1
+```
+
+El script ejecuta los pasos 3 a 11 usando **los IDs reales** que devuelve la API (no asume que
+empiezan en 1) y marca cada comprobación como OK o FALLO:
+
+3. Crea un rol y guarda su ID.
+4. Crea un usuario con ese rol.
+5. Crea un proyecto (con el usuario como responsable), guarda su ID y agrega al usuario como miembro `lider`.
+6. Crea dos tareas en el proyecto; asigna una al usuario.
+7. Crea una categoría y registra un equipo. En el modelo de 7 tablas el equipo se asigna a un
+   **usuario** (`current_user_id`), no a un proyecto, así que se asigna al usuario del paso 4.
+8. Lista las tareas del proyecto, pasa una a `completada` (la BD llena `completed_at`) y consulta las pendientes.
+9. Intenta borrar el proyecto → `409 Conflict`.
+10. Elimina una tarea por ID → la otra sigue existiendo.
+11. Compila el servidor MCP y lo consulta con el cliente de prueba (`listar_tareas` pendientes del proyecto).
+
+Usa `-SinMcp` para saltar el paso 11. Para conectar después un asistente real, sigue la sección 9.
+
+## 11. Problemas comunes
+
+| Síntoma | Solución |
+|---|---|
+| `503 PostgREST no está disponible` | `docker compose up -d` y revisa `docker compose logs postgrest`. |
+| PostgREST no arranca: `password authentication failed` | El volumen se creó con otro SQL. `docker compose down -v` y vuelve a levantar. |
+| Cambié `01_esquema.sql` y no se aplica | El SQL solo corre con el volumen vacío: `docker compose down -v`. |
+| `air` no se reconoce | `$env:Path += ";$(go env GOPATH)\bin"` |
+| `missing go.sum entry` | `go mod tidy` |
+| El script no se ejecuta por la política | `powershell -ExecutionPolicy Bypass -File .\scripts\demo.ps1` |
+| Puerto 5432 ocupado | `POSTGRES_PORT=5433` en `.env` (Go no se conecta a PostgreSQL directamente, solo PostgREST). |
+| Claude Desktop no muestra las herramientas | Ruta absoluta correcta con `\\`, reinicia Claude Desktop y revisa sus registros MCP. |
