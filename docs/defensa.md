@@ -40,6 +40,17 @@ que impide repetir el mismo miembro.
 `ON DELETE RESTRICT` hace que PostgreSQL no deje borrar un proyecto con tareas o miembros: la API
 devuelve **409**. (`db/init/01_esquema.sql`, `docs/modelo-er.md`)
 
+## ¿Cómo muestro mis endpoints?
+
+Abriendo **<http://localhost:8080/docs>**: es **Scalar**, una página como Swagger donde se ven las 55
+rutas agrupadas por tabla, con sus campos, filtros y ejemplos, y se pueden probar desde ahí.
+Scalar lee **`/openapi.json`**, la especificación estándar OpenAPI 3.1, y **`/docs.md`** da la misma
+lista en Markdown.
+
+**¿Lo escribiste a mano?** No. `internal/api/docs.go` lo genera desde `recursos.go`, la misma lista
+con la que el `for` de `handlers.go` crea las rutas. Si agrego una tabla, aparece sola en la
+documentación. Una prueba automática verifica que el OpenAPI tenga exactamente las 55 rutas.
+
 ## ¿Qué hace Go si ya tengo PostgREST?
 
 PostgREST expone las tablas "en crudo" (`/tasks?project_id=eq.1`). Go pone la **capa de la API**:

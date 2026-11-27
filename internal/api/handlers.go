@@ -51,6 +51,12 @@ func NuevoRouter(pg *postgrest.Cliente, lp Extractor, mail Correo) http.Handler 
 	mux.HandleFunc("PATCH /api/v1/project/{id}/member/{user_id}", s.miembro(http.MethodPatch))
 	mux.HandleFunc("DELETE /api/v1/project/{id}/member/{user_id}", s.miembro(http.MethodDelete))
 
+	// Documentación generada desde Recursos: /docs (Scalar), /openapi.json y /docs.md.
+	registrarDocs(mux)
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/docs", http.StatusFound)
+	})
+
 	return registrarPeticiones(mux)
 }
 

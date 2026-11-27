@@ -76,6 +76,7 @@ microservicio-tareas/
 │   │   ├── errores.go        # traducción de errores de PostgreSQL a HTTP
 │   │   └── handlers_test.go  # pruebas automáticas
 │   ├── postgrest/cliente.go  # cliente HTTP hacia PostgREST
+│   ├── api/docs.go           # /docs (Scalar), /openapi.json y /docs.md generados desde recursos.go
 │   ├── lightpanda/cliente.go # navegador Lightpanda por CDP (chromedp)
 │   ├── lightpanda/markdown.go # convierte el DOM de la página a Markdown
 │   ├── correo/brevo.go       # envío de correos con la API de Brevo
@@ -209,6 +210,24 @@ Filtros opcionales en las listas:
 | `GET /api/v1/email` | `user_id`, `task_id`, `status` |
 
 Ejemplo: `GET /api/v1/task?project_id=3&status=pendiente`.
+
+### Documentación de los endpoints (Scalar)
+
+Con la API corriendo (`air`), abre en el navegador:
+
+| URL | Qué muestra |
+|---|---|
+| <http://localhost:8080/docs> | **Scalar**: todos los endpoints agrupados por tabla, con sus campos, filtros, ejemplos y un botón para **probarlos** desde el navegador |
+| <http://localhost:8080/openapi.json> | La especificación **OpenAPI 3.1** (se puede importar en Postman, Insomnia o Bruno) |
+| <http://localhost:8080/docs.md> | La misma lista **en Markdown**: tabla de las 55 rutas, campos por recurso y códigos de error |
+
+`http://localhost:8080/` redirige a `/docs`. Nada de esto se escribe a mano: `internal/api/docs.go`
+lo genera desde `Recursos` (`recursos.go`), la misma lista que crea las rutas, así que la
+documentación nunca queda desactualizada. Para guardar el Markdown en un archivo:
+
+```powershell
+Invoke-WebRequest http://localhost:8080/docs.md -OutFile docs\endpoints.md
+```
 
 ### Códigos de error
 
