@@ -24,25 +24,25 @@ import (
 	"github.com/NiltonGarnica/microservicio-tareas/internal/api"
 )
 
-const recursosValidos = "role, user, project, task, equipment, equipment-category"
+const recursosValidos = "role, user, project, task, equipment, equipment-category, chat-session, llm-usage, search, email"
 
 type ListarArgs struct {
-	Recurso string            `json:"recurso" jsonschema:"recurso: role, user, project, task, equipment o equipment-category"`
+	Recurso string            `json:"recurso" jsonschema:"recurso: role, user, project, task, equipment, equipment-category, chat-session, llm-usage (consumo de tokens), search (páginas leídas) o email (correos enviados)"`
 	Filtros map[string]string `json:"filtros,omitempty" jsonschema:"filtros opcionales, por ejemplo {\"status\":\"pendiente\",\"project_id\":\"1\"} (ver describir_api)"`
 }
 
 type PorIDArgs struct {
-	Recurso string `json:"recurso" jsonschema:"recurso: role, user, project, task, equipment o equipment-category"`
+	Recurso string `json:"recurso" jsonschema:"recurso: role, user, project, task, equipment, equipment-category, chat-session, llm-usage (consumo de tokens), search (páginas leídas) o email (correos enviados)"`
 	ID      int64  `json:"id" jsonschema:"ID del registro"`
 }
 
 type CrearArgs struct {
-	Recurso string         `json:"recurso" jsonschema:"recurso: role, user, project, task, equipment o equipment-category"`
+	Recurso string         `json:"recurso" jsonschema:"recurso: role, user, project, task, equipment, equipment-category, chat-session, llm-usage (consumo de tokens), search (páginas leídas) o email (correos enviados)"`
 	Datos   map[string]any `json:"datos" jsonschema:"campos del registro en JSON; los obligatorios están en describir_api"`
 }
 
 type ActualizarArgs struct {
-	Recurso string         `json:"recurso" jsonschema:"recurso: role, user, project, task, equipment o equipment-category"`
+	Recurso string         `json:"recurso" jsonschema:"recurso: role, user, project, task, equipment, equipment-category, chat-session, llm-usage (consumo de tokens), search (páginas leídas) o email (correos enviados)"`
 	ID      int64          `json:"id" jsonschema:"ID del registro a modificar"`
 	Datos   map[string]any `json:"datos" jsonschema:"solo los campos que cambian, por ejemplo {\"status\":\"completada\"}"`
 }
@@ -98,7 +98,7 @@ func describirAPI(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.C
 	}
 	tipos := map[api.Tipo]string{api.Texto: "texto", api.Email: "correo", api.Password: "contraseña (mín. 8)",
 		api.Entero: "ID numérico", api.Enum: "uno de valores", api.Fecha: "fecha AAAA-MM-DD",
-		api.Booleano: "true/false", api.ObjetoJSON: "objeto JSON"}
+		api.Booleano: "true/false", api.ObjetoJSON: "objeto JSON", api.Contador: "número >= 0"}
 
 	var salida []recurso
 	for _, r := range append(append([]api.Recurso{}, api.Recursos...), api.Miembros) {

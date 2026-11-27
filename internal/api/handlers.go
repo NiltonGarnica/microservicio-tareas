@@ -11,26 +11,39 @@ import (
 	"github.com/NiltonGarnica/microservicio-tareas/internal/postgrest"
 )
 
-// Servidor guarda el cliente de PostgREST que usan todos los handlers.
+// Servidor guarda los clientes que usan los handlers.
 type Servidor struct {
-	pg *postgrest.Cliente
+	pg   *postgrest.Cliente
+	lp   Extractor // Lightpanda, para /search (puede ser nil)
+	mail Correo    // Brevo, para /email y avisos de tareas (puede ser nil)
 }
 
 // NuevoRouter registra las rutas:
-//   - 6 recursos con id simple x 5 operaciones = 30 rutas
+//   - 10 recursos con id simple x 5 operaciones = 50 rutas
+//     (los POST de /search y /email son propios: Lightpanda y Brevo)
 //   - 4 rutas de miembros de proyecto (tabla puente)
-func NuevoRouter(pg *postgrest.Cliente) http.Handler {
-	s := &Servidor{pg: pg}
+func NuevoRouter(pg *postgrest.Cliente, lp Extractor, mail Correo) http.Handler {
+	s := &Servidor{pg: pg, lp: lp, mail: mail}
 	mux := http.NewServeMux()
 
 	for _, rec := range Recursos {
 		base := "/api/v1/" + rec.Ruta
-		mux.HandleFunc("POST "+base, s.crear(rec))                                  // C
+		switch rec.PostPropio {
+		case "search":
+			mux.HandleFunc("POST "+base, s.buscar(rec)) // C (Lightpanda)
+		case "email":
+			mux.HandleFunc("POST "+base, s.enviarCorreo(rec)) // C (Brevo)
+		default:
+			mux.HandleFunc("POST "+base, s.crear(rec)) // C
+		}
 		mux.HandleFunc("GET "+base, s.listar(rec))                                  // R (lista)
 		mux.HandleFunc("GET "+base+"/{id}", s.porID(rec, http.MethodGet, false))    // R (uno)
 		mux.HandleFunc("PATCH "+base+"/{id}", s.porID(rec, http.MethodPatch, true)) // U
 		mux.HandleFunc("DELETE "+base+"/{id}", s.porID(rec, http.MethodDelete, false))
 	}
+
+	// Avisar por correo al usuario asignado a una tarea (Brevo).
+	mux.HandleFunc("POST /api/v1/task/{id}/notify", s.notificarTarea)
 
 	// Miembros de un proyecto: /api/v1/project/{id}/member[/{user_id}]
 	mux.HandleFunc("POST /api/v1/project/{id}/member", s.agregarMiembro)
@@ -59,6 +72,9 @@ func (s *Servidor) crear(rec Recurso) http.HandlerFunc {
 		}
 		if id, ok := fila["id"]; ok {
 			w.Header().Set("Location", fmt.Sprintf("/api/v1/%s/%v", rec.Ruta, id))
+		}
+		if rec.Ruta == "task" { // tarea nueva con usuario asignado -> aviso por correo
+			s.avisarEnSegundoPlano(fila)
 		}
 		responderJSON(w, http.StatusCreated, fila)
 	}
@@ -104,6 +120,10 @@ func (s *Servidor) porID(rec Recurso, metodo string, conCuerpo bool) http.Handle
 		if fila == nil { // PostgREST devolvió [] -> no hay fila con ese id
 			responderError(w, http.StatusNotFound, fmt.Sprintf("no existe %s con id %d", rec.Un, id), "")
 			return
+		}
+		// Si se (re)asignó la tarea a alguien -> aviso por correo.
+		if _, reasignada := datos["assigned_to_user_id"]; rec.Ruta == "task" && metodo == http.MethodPatch && reasignada {
+			s.avisarEnSegundoPlano(fila)
 		}
 		responderJSON(w, http.StatusOK, fila)
 	}

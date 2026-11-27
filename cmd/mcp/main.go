@@ -81,6 +81,12 @@ func main() {
 	// CRUD completo sobre los 7 recursos (ver genericas.go).
 	registrarGenericas(servidor)
 
+	// Leer páginas web con Lightpanda (ver busqueda.go).
+	registrarBusqueda(servidor)
+
+	// Correos con Brevo (ver correo.go).
+	registrarCorreo(servidor)
+
 	log.Printf("servidor MCP 'tareas-mcp' iniciado por stdio; API Go: %s", apiBase)
 	if err := servidor.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		log.Fatal(err)

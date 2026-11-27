@@ -14,7 +14,8 @@
 // Variables (en .env): OPENROUTER_API_KEY y/o GEMINI_API_KEY (al menos una),
 // OPENROUTER_MODEL, GEMINI_MODEL, LLM_ORDEN (por defecto "openrouter,gemini").
 // Si un proveedor se queda sin cupo (429) o falla, el chat cambia solo al otro.
-// Comandos dentro del chat: /proveedor (ver cuál se usa), /usar gemini, /usar openrouter.
+// Comandos dentro del chat: /proveedor (ver cuál se usa), /usar gemini, /usar openrouter,
+// /tokens (tokens gastados en la sesión; ver tokens.go).
 package main
 
 import (
@@ -39,7 +40,17 @@ roles (role), usuarios (user), proyectos (project), tareas (task), equipos (equi
 categorías de equipo (equipment-category) y miembros de proyecto (herramienta miembros).
 Usa SIEMPRE las herramientas para consultar, crear, modificar o eliminar; nunca inventes IDs ni resultados.
 Si no sabes qué campos lleva un recurso, llama primero a describir_api.
+Para leer o resumir una página web usa buscar_web con su URL.
+Al crear o reasignar una tarea con usuario, la API ya le envía un correo a su correo GUARDADO.
+Si piden enviar el aviso a un correo concreto distinto al guardado, después de crear la tarea usa
+notificar_tarea con correo_destino. Para otros mensajes usa enviar_correo.
 Para ver "todas las tablas", llama a describir_api y luego a listar en cada recurso.
+REGLAS SOBRE PERSONAS:
+- Nunca inventes datos personales (nombre, apellido, correo, contraseña). Si falta alguno para crear
+  o modificar un usuario, PREGUNTA. Solo inventa si el usuario lo pide de forma explícita
+  (por ejemplo "invéntalos tú" o "datos de prueba").
+- Para identificar a una persona usa nombre y apellido. Si varios usuarios coinciden, NO elijas:
+  pregunta mostrando nombre completo y correo de cada uno. El correo es único: si te lo dan, úsalo.
 Si una herramienta devuelve un error, explícalo al usuario con claridad.
 Responde en español y de forma breve.`
 
@@ -73,7 +84,12 @@ type herramienta struct {
 }
 
 type respuestaLLM struct {
-	Model   string `json:"model"`
+	Model string `json:"model"`
+	// Tokens que gastó esta llamada (OpenRouter / formato OpenAI).
+	Usage *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+	} `json:"usage"`
 	Choices []struct {
 		Message mensaje `json:"message"`
 	} `json:"choices"`
@@ -126,8 +142,10 @@ func main() {
 	for _, p := range proveedores {
 		disponibles = append(disponibles, p.Nombre+" ("+p.Modelo+")")
 	}
-	fmt.Printf("Proveedores: %s\nUsando: %s\nHerramientas MCP: %s\nEscribe tu pregunta, /usar <proveedor>, /proveedor o 'salir'.\n",
+	fmt.Printf("Proveedores: %s\nUsando: %s\nHerramientas MCP: %s\nEscribe tu pregunta, /usar <proveedor>, /proveedor, /tokens o 'salir'.\n",
 		strings.Join(disponibles, " -> "), proveedores[actual].Nombre, strings.Join(nombres, ", "))
+
+	contadorTokens.iniciar() // crea la sesión en /api/v1/chat-session
 
 	historial := []mensaje{{Role: "system", Content: instrucciones}}
 	entrada := bufio.NewScanner(os.Stdin)
@@ -142,7 +160,12 @@ func main() {
 			continue
 		}
 		if texto == "salir" {
+			contadorTokens.resumen()
 			return
+		}
+		if texto == "/tokens" {
+			contadorTokens.resumen()
+			continue
 		}
 		// Comandos del switch manual.
 		if texto == "/proveedor" {
@@ -164,6 +187,7 @@ func main() {
 		}
 
 		inicio := len(historial) // para deshacer la pregunta si todo falla
+		contadorTokens.pregunta = texto
 		historial = append(historial, mensaje{Role: "user", Content: texto})
 
 		// 3) Bucle: el modelo puede pedir varias herramientas antes de responder.

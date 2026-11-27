@@ -1,14 +1,28 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/NiltonGarnica/microservicio-tareas/internal/lightpanda"
 	"github.com/NiltonGarnica/microservicio-tareas/internal/postgrest"
 )
+
+// extractorFalso simula Lightpanda en las pruebas.
+type extractorFalso struct{ err error }
+
+func (e extractorFalso) Extraer(_ context.Context, u string) (*lightpanda.Pagina, error) {
+	if e.err != nil {
+		return nil, e.err
+	}
+	return &lightpanda.Pagina{URLFinal: u, Titulo: "Ejemplo", Texto: "hola",
+		Enlaces: []lightpanda.Enlace{{Texto: "Inicio", URL: u + "/"}}}, nil
+}
 
 // falsoPostgrest simula PostgREST: guarda la última petición recibida y
 // responde lo que le indiquemos.
@@ -29,7 +43,7 @@ func probar(t *testing.T, f *falsoPostgrest, metodo, ruta, cuerpo string) *httpt
 	t.Helper()
 	pg := httptest.NewServer(f)
 	defer pg.Close()
-	router := NuevoRouter(postgrest.Nuevo(pg.URL))
+	router := NuevoRouter(postgrest.Nuevo(pg.URL), extractorFalso{}, nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(metodo, ruta, strings.NewReader(cuerpo)))
 	return rec
@@ -123,7 +137,7 @@ func TestMiembroUsaClaveCompuesta(t *testing.T) {
 }
 
 func TestPostgrestCaido503(t *testing.T) {
-	router := NuevoRouter(postgrest.Nuevo("http://127.0.0.1:1")) // nadie escucha ahí
+	router := NuevoRouter(postgrest.Nuevo("http://127.0.0.1:1"), nil, nil) // nadie escucha ahí
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/role", nil))
 	if rec.Code != 503 {
@@ -131,8 +145,65 @@ func TestPostgrestCaido503(t *testing.T) {
 	}
 }
 
-func TestHay34Rutas(t *testing.T) {
-	if n := len(Recursos)*5 + 4; n != 34 {
-		t.Fatalf("esperaba 34 combinaciones método+ruta, hay %d", n)
+func TestHay55Rutas(t *testing.T) {
+	// 10 recursos x 5 + 4 de miembros + 1 de aviso (/task/{id}/notify)
+	if n := len(Recursos)*5 + 4 + 1; n != 55 {
+		t.Fatalf("esperaba 55 combinaciones método+ruta, hay %d", n)
+	}
+}
+
+func TestEmailSinBrevo503(t *testing.T) {
+	f := &falsoPostgrest{status: 200, respuesta: `[]`}
+	r := probar(t, f, "POST", "/api/v1/email", `{"user_id":1,"subject":"Hola","message":"prueba"}`)
+	if r.Code != 503 {
+		t.Fatalf("sin Brevo configurado esperaba 503, obtuve %d", r.Code)
+	}
+	if r := probar(t, f, "POST", "/api/v1/email", `{"subject":"Hola"}`); r.Code != 400 {
+		t.Fatalf("faltan campos: esperaba 400, obtuve %d", r.Code)
+	}
+}
+
+func TestContadorAceptaCeroYRechazaNegativos(t *testing.T) {
+	f := &falsoPostgrest{status: 201, respuesta: `[{"id":1}]`}
+	ok := probar(t, f, "POST", "/api/v1/llm-usage",
+		`{"session_id":1,"provider":"gemini","model":"m","prompt_tokens":120,"completion_tokens":0}`)
+	if ok.Code != 201 {
+		t.Fatalf("0 tokens de salida debe ser válido; obtuve %d %s", ok.Code, ok.Body)
+	}
+	mal := probar(t, f, "POST", "/api/v1/llm-usage",
+		`{"session_id":1,"provider":"gemini","model":"m","prompt_tokens":-5,"completion_tokens":1}`)
+	if mal.Code != 400 {
+		t.Fatalf("tokens negativos deben dar 400; obtuve %d", mal.Code)
+	}
+}
+
+func TestSearchGuardaLoQueExtraeLightpanda(t *testing.T) {
+	f := &falsoPostgrest{status: 201, respuesta: `[{"id":1,"title":"Ejemplo","links_count":1}]`}
+	r := probar(t, f, "POST", "/api/v1/search", `{"url":"https://example.com"}`)
+	if r.Code != 201 || f.ruta != "/searches" {
+		t.Fatalf("esperaba 201 y guardar en /searches; obtuve %d %s", r.Code, f.ruta)
+	}
+	if !strings.Contains(f.cuerpo, `"title":"Ejemplo"`) || !strings.Contains(f.cuerpo, `"links":[{"texto":"Inicio"`) {
+		t.Fatalf("no se guardó lo extraído: %s", f.cuerpo)
+	}
+}
+
+func TestSearchValidaURL(t *testing.T) {
+	for _, c := range []string{`{}`, `{"url":"ftp://x.com"}`, `{"url":"example.com"}`, `no json`} {
+		f := &falsoPostgrest{status: 201, respuesta: `[]`}
+		if r := probar(t, f, "POST", "/api/v1/search", c); r.Code != 400 {
+			t.Errorf("%s: esperaba 400, obtuve %d", c, r.Code)
+		}
+	}
+}
+
+func TestSearchLightpandaApagado503(t *testing.T) {
+	pg := httptest.NewServer(&falsoPostgrest{status: 201, respuesta: `[]`})
+	defer pg.Close()
+	router := NuevoRouter(postgrest.Nuevo(pg.URL), extractorFalso{err: fmt.Errorf("%w: dial tcp", lightpanda.ErrNoDisponible)}, nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/search", strings.NewReader(`{"url":"https://example.com"}`)))
+	if rec.Code != 503 {
+		t.Fatalf("esperaba 503, obtuve %d", rec.Code)
 	}
 }

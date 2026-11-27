@@ -16,6 +16,7 @@ const (
 	Fecha                  // "AAAA-MM-DD"
 	Booleano               // true / false
 	ObjetoJSON             // objeto JSON libre (jsonb)
+	Contador               // número entero >= 0 (tokens, milisegundos)
 )
 
 // Valores de los tipos enumerados (deben coincidir con 01_esquema.sql).
@@ -52,6 +53,9 @@ type Recurso struct {
 	Select  string  // columnas que se devuelven ("" = todas)
 	Campos  []Campo // campos permitidos en POST/PATCH
 	Filtros []Campo // filtros opcionales en GET de la lista
+	// PostPropio: el POST no es el genérico sino uno propio:
+	// "search" (Lightpanda, busqueda.go) o "email" (Brevo, correo.go).
+	PostPropio string
 }
 
 func (r Recurso) seleccion() string {
@@ -63,7 +67,9 @@ func (r Recurso) seleccion() string {
 
 // Recursos con clave primaria simple "id". Cada uno tiene 5 rutas CRUD.
 // Las 5 primeras son las de la práctica; equipment-category es la tabla de
-// apoyo que exige equipments.category_id.
+// apoyo que exige equipments.category_id; chat-session y llm-usage guardan el
+// contador de tokens del chat con IA; search guarda las páginas leídas con Lightpanda;
+// email guarda los correos enviados con Brevo.
 var Recursos = []Recurso{
 	{
 		Ruta: "role", Tabla: "roles", Un: "un rol", El: "el rol",
@@ -148,6 +154,56 @@ var Recursos = []Recurso{
 		Campos: []Campo{
 			{Nombre: "name", Tipo: Texto, Max: 100, Obligatorio: true},
 			{Nombre: "description", Tipo: Texto, Nulable: true},
+		},
+	},
+	{
+		Ruta: "chat-session", Tabla: "chat_sessions", Un: "una sesión de chat", El: "la sesión de chat",
+		Campos: []Campo{
+			{Nombre: "user_id", Tipo: Entero, Nulable: true},
+		},
+		Filtros: []Campo{
+			{Nombre: "user_id", Tipo: Entero},
+		},
+	},
+	{
+		Ruta: "llm-usage", Tabla: "llm_usage", Un: "un registro de uso", El: "el registro de uso",
+		Campos: []Campo{
+			{Nombre: "session_id", Tipo: Entero, Obligatorio: true},
+			{Nombre: "provider", Tipo: Texto, Max: 30, Obligatorio: true},
+			{Nombre: "model", Tipo: Texto, Max: 100, Obligatorio: true},
+			{Nombre: "prompt_tokens", Tipo: Contador, Obligatorio: true},
+			{Nombre: "completion_tokens", Tipo: Contador, Obligatorio: true},
+			{Nombre: "tool_called", Tipo: Texto, Max: 50, Nulable: true},
+			{Nombre: "user_message", Tipo: Texto, Nulable: true},
+			{Nombre: "status", Tipo: Texto, Max: 20},
+			{Nombre: "latency_ms", Tipo: Contador, Nulable: true},
+		},
+		Filtros: []Campo{
+			{Nombre: "session_id", Tipo: Entero},
+			{Nombre: "provider", Tipo: Texto},
+			{Nombre: "status", Tipo: Texto},
+		},
+	},
+	{
+		// POST /search lo atiende busqueda.go (Lightpanda); el resto es genérico.
+		Ruta: "search", Tabla: "searches", Un: "una búsqueda", El: "la búsqueda",
+		PostPropio: "search",
+		Campos: []Campo{ // solo para PATCH
+			{Nombre: "title", Tipo: Texto, Nulable: true},
+			{Nombre: "created_by_user_id", Tipo: Entero, Nulable: true},
+		},
+		Filtros: []Campo{
+			{Nombre: "created_by_user_id", Tipo: Entero},
+		},
+	},
+	{
+		// POST /email envía con Brevo (correo.go); GET y DELETE son genéricos.
+		Ruta: "email", Tabla: "emails", Un: "un correo", El: "el correo",
+		PostPropio: "email",
+		Filtros: []Campo{
+			{Nombre: "user_id", Tipo: Entero},
+			{Nombre: "task_id", Tipo: Entero},
+			{Nombre: "status", Tipo: Texto},
 		},
 	},
 }
