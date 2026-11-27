@@ -90,6 +90,13 @@ func validarValor(c Campo, valor json.RawMessage) (any, error) {
 		}
 		return n, nil
 
+	case Contador:
+		var n int64
+		if err := json.Unmarshal(valor, &n); err != nil || n < 0 {
+			return nil, invalido("el campo %q debe ser un número entero mayor o igual a 0", c.Nombre)
+		}
+		return n, nil
+
 	case Booleano:
 		var b bool
 		if err := json.Unmarshal(valor, &b); err != nil {
@@ -158,7 +165,7 @@ func filtrosLista(r *http.Request, rec Recurso) (url.Values, error) {
 		}
 		// En la URL todo llega como texto: números y booleanos se pasan sin comillas.
 		crudo := json.RawMessage(strconv.Quote(valores[0]))
-		if campo.Tipo == Entero || campo.Tipo == Booleano {
+		if campo.Tipo == Entero || campo.Tipo == Booleano || campo.Tipo == Contador {
 			crudo = json.RawMessage(valores[0])
 		}
 		v, err := validarValor(campo, crudo)

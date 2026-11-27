@@ -83,7 +83,10 @@ func convieneCambiar(err error) bool {
 func preguntarConReintentos(ctx context.Context, p *proveedor, historial []mensaje, herramientas []herramienta) (mensaje, error) {
 	espera := 3 * time.Second
 	for intento := 1; ; intento++ {
-		m, err := preguntar(ctx, p, historial, herramientas)
+		inicio := time.Now()
+		m, u, err := preguntar(ctx, p, historial, herramientas)
+		contadorTokens.registrar(p, u, m, err, time.Since(inicio)) // contador de tokens (tokens.go)
+
 		var e *errorLLM
 		saturado := errors.As(err, &e) && (e.Status == http.StatusServiceUnavailable || e.Status == 0)
 		if !saturado || intento == 3 {
@@ -100,7 +103,7 @@ func preguntarConReintentos(ctx context.Context, p *proveedor, historial []mensa
 }
 
 // preguntar envía el historial y las herramientas al proveedor.
-func preguntar(ctx context.Context, p *proveedor, historial []mensaje, herramientas []herramienta) (mensaje, error) {
+func preguntar(ctx context.Context, p *proveedor, historial []mensaje, herramientas []herramienta) (mensaje, uso, error) {
 	if p.Nombre == "gemini" {
 		return preguntarGemini(ctx, p, historial, herramientas)
 	}
@@ -126,35 +129,39 @@ func preguntar(ctx context.Context, p *proveedor, historial []mensaje, herramien
 
 	r, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return mensaje{}, &errorLLM{Status: 0, Msg: fmt.Sprintf("no se pudo conectar con %s: %v", p.Nombre, err)}
+		return mensaje{}, uso{}, &errorLLM{Status: 0, Msg: fmt.Sprintf("no se pudo conectar con %s: %v", p.Nombre, err)}
 	}
 	defer r.Body.Close()
 	datos, _ := io.ReadAll(r.Body)
 
 	var resp respuestaLLM
 	if err := json.Unmarshal(datos, &resp); err != nil {
-		return mensaje{}, &errorLLM{Status: r.StatusCode, Msg: fmt.Sprintf("%s respondió %d: %s", p.Nombre, r.StatusCode, recortar(string(datos)))}
+		return mensaje{}, uso{}, &errorLLM{Status: r.StatusCode, Msg: fmt.Sprintf("%s respondió %d: %s", p.Nombre, r.StatusCode, recortar(string(datos)))}
 	}
 	if resp.Error != nil || r.StatusCode >= 300 {
 		msg := ""
 		if resp.Error != nil {
 			msg = resp.Error.Message
 		}
-		return mensaje{}, &errorLLM{Status: r.StatusCode, Msg: fmt.Sprintf("%s respondió %d: %s", p.Nombre, r.StatusCode, msg)}
+		return mensaje{}, uso{}, &errorLLM{Status: r.StatusCode, Msg: fmt.Sprintf("%s respondió %d: %s", p.Nombre, r.StatusCode, msg)}
 	}
 	if len(resp.Choices) == 0 {
-		return mensaje{}, &errorLLM{Status: 502, Msg: fmt.Sprintf("%s no devolvió respuesta: %s", p.Nombre, recortar(string(datos)))}
+		return mensaje{}, uso{}, &errorLLM{Status: 502, Msg: fmt.Sprintf("%s no devolvió respuesta: %s", p.Nombre, recortar(string(datos)))}
 	}
 	m := resp.Choices[0].Message
 	m.Role = "assistant"
+	modelo := resp.Model
+	if modelo == "" {
+		modelo = p.Modelo
+	}
 	if len(m.ToolCalls) == 0 {
-		modelo := resp.Model
-		if modelo == "" {
-			modelo = p.Modelo
-		}
 		fmt.Printf("[%s · %s]\n", p.Nombre, modelo)
 	}
-	return m, nil
+	u := uso{Modelo: modelo}
+	if resp.Usage != nil {
+		u.Entrada, u.Salida = resp.Usage.PromptTokens, resp.Usage.CompletionTokens
+	}
+	return m, u, nil
 }
 
 func recortar(s string) string {

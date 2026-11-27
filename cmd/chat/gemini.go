@@ -54,7 +54,7 @@ type firmaGoogle struct {
 	} `json:"google"`
 }
 
-func preguntarGemini(ctx context.Context, p *proveedor, historial []mensaje, herramientas []herramienta) (mensaje, error) {
+func preguntarGemini(ctx context.Context, p *proveedor, historial []mensaje, herramientas []herramienta) (mensaje, uso, error) {
 	// --- 1) Traducir el historial al formato de Gemini ---
 	var sistema *contenidoGemini
 	var contents []contenidoGemini
@@ -126,7 +126,7 @@ func preguntarGemini(ctx context.Context, p *proveedor, historial []mensaje, her
 
 	r, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return mensaje{}, &errorLLM{Status: 0, Msg: fmt.Sprintf("no se pudo conectar con gemini: %v", err)}
+		return mensaje{}, uso{}, &errorLLM{Status: 0, Msg: fmt.Sprintf("no se pudo conectar con gemini: %v", err)}
 	}
 	defer r.Body.Close()
 	datos, _ := io.ReadAll(r.Body)
@@ -137,23 +137,29 @@ func preguntarGemini(ctx context.Context, p *proveedor, historial []mensaje, her
 			FinishReason string          `json:"finishReason"`
 		} `json:"candidates"`
 		ModelVersion string `json:"modelVersion"`
-		Error        *struct {
+		// Tokens que gastó esta llamada (formato nativo de Gemini).
+		UsageMetadata *struct {
+			PromptTokenCount     int `json:"promptTokenCount"`
+			CandidatesTokenCount int `json:"candidatesTokenCount"`
+			ThoughtsTokenCount   int `json:"thoughtsTokenCount"` // "pensamiento" del modelo: también es salida
+		} `json:"usageMetadata"`
+		Error *struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(datos, &resp); err != nil {
-		return mensaje{}, &errorLLM{Status: r.StatusCode, Msg: fmt.Sprintf("gemini respondió %d: %s", r.StatusCode, recortar(string(datos)))}
+		return mensaje{}, uso{}, &errorLLM{Status: r.StatusCode, Msg: fmt.Sprintf("gemini respondió %d: %s", r.StatusCode, recortar(string(datos)))}
 	}
 	if resp.Error != nil || r.StatusCode >= 300 {
 		msg := ""
 		if resp.Error != nil {
 			msg = resp.Error.Message
 		}
-		return mensaje{}, &errorLLM{Status: r.StatusCode, Msg: fmt.Sprintf("gemini respondió %d: %s", r.StatusCode, msg)}
+		return mensaje{}, uso{}, &errorLLM{Status: r.StatusCode, Msg: fmt.Sprintf("gemini respondió %d: %s", r.StatusCode, msg)}
 	}
 	if len(resp.Candidates) == 0 {
-		return mensaje{}, &errorLLM{Status: 502, Msg: "gemini no devolvió respuesta: " + recortar(string(datos))}
+		return mensaje{}, uso{}, &errorLLM{Status: 502, Msg: "gemini no devolvió respuesta: " + recortar(string(datos))}
 	}
 
 	// --- 3) Traducir la respuesta de vuelta al formato del chat ---
@@ -177,12 +183,16 @@ func preguntarGemini(ctx context.Context, p *proveedor, historial []mensaje, her
 		}
 	}
 	m.Content = strings.Join(textos, "")
+	modelo := resp.ModelVersion
+	if modelo == "" {
+		modelo = p.Modelo
+	}
 	if len(m.ToolCalls) == 0 {
-		modelo := resp.ModelVersion
-		if modelo == "" {
-			modelo = p.Modelo
-		}
 		fmt.Printf("[gemini · %s]\n", modelo)
 	}
-	return m, nil
+	u := uso{Modelo: modelo}
+	if um := resp.UsageMetadata; um != nil {
+		u.Entrada, u.Salida = um.PromptTokenCount, um.CandidatesTokenCount+um.ThoughtsTokenCount
+	}
+	return m, u, nil
 }
