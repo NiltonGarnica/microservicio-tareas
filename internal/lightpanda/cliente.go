@@ -31,12 +31,14 @@ type Pagina struct {
 	URLFinal string   // la URL después de redirecciones
 	Titulo   string   // <title>
 	Texto    string   // texto visible (sin scripts ni estilos), recortado
+	Markdown string   // la página convertida a Markdown (títulos, listas, tablas, links)
 	Enlaces  []Enlace // enlaces únicos de la página
 }
 
 const (
-	maxTexto   = 20000 // caracteres de texto que se guardan
-	maxEnlaces = 200
+	maxTexto    = 20000  // caracteres de texto que se guardan
+	maxMarkdown = 150000 // caracteres de Markdown que se guardan (la IA los lee por partes)
+	maxEnlaces  = 200
 )
 
 // Cliente guarda la dirección del servidor CDP, por ejemplo ws://127.0.0.1:9222/
@@ -90,8 +92,10 @@ func (c *Cliente) Extraer(ctx context.Context, url string) (*Pagina, error) {
 	err := chromedp.Run(pestaña,
 		chromedp.Navigate(url),
 		chromedp.Location(&p.URLFinal),
+		chromedp.ActionFunc(esperarContenido),
 		chromedp.Title(&p.Titulo),
 		chromedp.Evaluate(jsEnlaces, &p.Enlaces),
+		chromedp.Evaluate(jsMarkdown, &p.Markdown), // antes de jsTexto: jsTexto modifica el DOM
 		chromedp.Evaluate(jsTexto, &p.Texto),
 	)
 	if err != nil {
@@ -105,6 +109,9 @@ func (c *Cliente) Extraer(ctx context.Context, url string) (*Pagina, error) {
 	if r := []rune(p.Texto); len(r) > maxTexto {
 		p.Texto = string(r[:maxTexto])
 	}
+	if r := []rune(p.Markdown); len(r) > maxMarkdown {
+		p.Markdown = string(r[:maxMarkdown]) + "\n\n…(recortado)"
+	}
 	if len(p.Enlaces) > maxEnlaces {
 		p.Enlaces = p.Enlaces[:maxEnlaces]
 	}
@@ -112,6 +119,29 @@ func (c *Cliente) Extraer(ctx context.Context, url string) (*Pagina, error) {
 		p.Enlaces = []Enlace{}
 	}
 	return &p, nil
+}
+
+// esperarContenido da tiempo a las páginas que cargan su contenido con
+// JavaScript después de abrir (por ejemplo "Cargando..."). Mide el largo del
+// texto cada 400 ms y sigue cuando deja de cambiar (máximo unos 4 segundos).
+func esperarContenido(ctx context.Context) error {
+	anterior := -1
+	for i := 0; i < 10; i++ {
+		var largo int
+		if err := chromedp.Evaluate(`(document.body ? document.body.textContent.length : 0)`, &largo).Do(ctx); err != nil {
+			return err
+		}
+		if largo > 0 && largo == anterior {
+			return nil
+		}
+		anterior = largo
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+	return nil
 }
 
 // noResponde detecta que no se pudo abrir la conexión con Lightpanda.

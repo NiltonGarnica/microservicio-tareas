@@ -20,7 +20,7 @@ func (e extractorFalso) Extraer(_ context.Context, u string) (*lightpanda.Pagina
 	if e.err != nil {
 		return nil, e.err
 	}
-	return &lightpanda.Pagina{URLFinal: u, Titulo: "Ejemplo", Texto: "hola",
+	return &lightpanda.Pagina{URLFinal: u, Titulo: "Ejemplo", Texto: "hola", Markdown: "# Ejemplo\n\nhola",
 		Enlaces: []lightpanda.Enlace{{Texto: "Inicio", URL: u + "/"}}}, nil
 }
 
@@ -183,7 +183,8 @@ func TestSearchGuardaLoQueExtraeLightpanda(t *testing.T) {
 	if r.Code != 201 || f.ruta != "/searches" {
 		t.Fatalf("esperaba 201 y guardar en /searches; obtuve %d %s", r.Code, f.ruta)
 	}
-	if !strings.Contains(f.cuerpo, `"title":"Ejemplo"`) || !strings.Contains(f.cuerpo, `"links":[{"texto":"Inicio"`) {
+	if !strings.Contains(f.cuerpo, `"title":"Ejemplo"`) || !strings.Contains(f.cuerpo, `"links":[{"texto":"Inicio"`) ||
+		!strings.Contains(f.cuerpo, `"markdown":"# Ejemplo\n\nhola"`) {
 		t.Fatalf("no se guardó lo extraído: %s", f.cuerpo)
 	}
 }

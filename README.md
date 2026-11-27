@@ -77,12 +77,14 @@ microservicio-tareas/
 │   │   └── handlers_test.go  # pruebas automáticas
 │   ├── postgrest/cliente.go  # cliente HTTP hacia PostgREST
 │   ├── lightpanda/cliente.go # navegador Lightpanda por CDP (chromedp)
+│   ├── lightpanda/markdown.go # convierte el DOM de la página a Markdown
 │   ├── correo/brevo.go       # envío de correos con la API de Brevo
 │   └── config/config.go      # lectura de .env y variables de entorno
 ├── db/init/01_esquema.sql    # 7 tablas, enums, triggers y permisos de PostgREST
 ├── db/init/02_tokens.sql     # tablas del contador de tokens (chat_sessions, llm_usage)
 ├── db/init/03_busquedas.sql  # tabla searches (páginas leídas con Lightpanda)
 ├── db/init/04_correos.sql    # tabla emails (correos enviados con Brevo)
+├── db/init/05_markdown.sql   # columna markdown de searches
 ├── docs/
 │   ├── modelo-er.md          # diagrama entidad-relación (Mermaid)
 │   ├── defensa.md            # guía para la defensa oral
@@ -249,9 +251,17 @@ conecta con la librería [`chromedp`](https://github.com/chromedp/chromedp)
 
 - el **título**,
 - el **texto visible** (sin scripts ni estilos, hasta 20 000 caracteres),
+- la **página en Markdown** (hasta 150 000 caracteres): el DOM se convierte dentro de Lightpanda
+  (`internal/lightpanda/markdown.go`) conservando la estructura —títulos `#`, listas `-`,
+  tablas `| |`, filas «etiqueta: valor», links `[texto](url)`, negritas—. Empieza por el
+  contenido principal (`<main>`) para no gastar espacio en menús; omite scripts, estilos,
+  formularios, menús y ventanas emergentes, pero **sí incluye el contenido de desplegables y
+  pestañas** (aunque esté marcado como oculto), que es donde suelen estar los datos,
 - los **enlaces** únicos (`[{"texto": "...", "url": "..."}]`, hasta 200).
 
-Todo se guarda en la tabla `searches`; `links_count` lo calcula PostgreSQL.
+Antes de extraer, espera a que el contenido deje de cambiar (máx. ~4 s) para las páginas que
+cargan datos con JavaScript. Todo se guarda en la tabla `searches` (columna `markdown` en
+`db/init/05_markdown.sql`); `links_count` lo calcula PostgreSQL.
 
 ```
 Cliente ──POST /api/v1/search──► API Go ──CDP (ws://127.0.0.1:9222)──► Lightpanda ──HTTP──► la página
@@ -279,8 +289,20 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/v1/search -Content
 | `502` | Lightpanda no pudo cargar la página (no existe, puerto bloqueado...) |
 | `503` | El contenedor de Lightpanda está apagado |
 
-La herramienta MCP **`buscar_web(url)`** usa este endpoint y le devuelve a la IA un resumen
-(título, extracto de 3000 caracteres y hasta 30 enlaces) para no gastar demasiados tokens.
+La herramienta MCP **`buscar_web(url)`** usa este endpoint y le devuelve a la IA la página **en
+Markdown**, por partes de 15 000 caracteres (~4000 tokens). Si la página es más larga, le avisa
+«parte 1 de N» y la IA sigue leyendo con **`leer_busqueda(id, parte)`**, así puede leer páginas
+completas sin pasarse del límite de tokens. Con eso, en el chat se puede:
+
+- preguntar por una página: *«¿qué características tiene https://...?»*;
+- comparar páginas: *«compárame https://... y https://...»* → la IA llama a `buscar_web` una vez
+  por URL y responde con una **tabla comparativa** en Markdown.
+
+Ver el Markdown guardado de una búsqueda:
+
+```powershell
+(Invoke-RestMethod http://localhost:8080/api/v1/search/1).markdown
+```
 
 ### Correos con Brevo
 

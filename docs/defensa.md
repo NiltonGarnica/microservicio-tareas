@@ -106,4 +106,24 @@ Cuando se crea o reasigna una tarea con un usuario, la API le avisa sola; tambi�
 
 Con **Lightpanda**, un navegador headless en Docker que expone el protocolo **CDP** en el puerto
 9222. Mi API Go lo controla con la librería **chromedp**: abre la página, ejecuta su JavaScript y
-extrae título, texto y enlaces (`POST /api/v1/search`), y lo guarda en la tabla `searches`.
+extrae título, texto, enlaces y **la página en Markdown** (`POST /api/v1/search`), y lo guarda en la
+tabla `searches`.
+
+**¿Por qué Markdown y no texto plano?** Porque el texto plano pierde la estructura: no sabes qué es
+un título, qué es un elemento de una lista o qué columna de una tabla es cada dato. El Markdown la
+conserva (`## Características`, `- 24 núcleos`, `| TDP | 125 W |`) y además es el formato que mejor
+entiende un LLM, gastando muchos menos tokens que el HTML. Por eso la IA puede responder
+«¿qué características tiene?» o hacer una **tabla comparativa** de dos links: llama a `buscar_web`
+una vez por cada URL y compara los dos Markdown.
+
+**¿Dónde se hace la conversión?** Dentro del propio Lightpanda: `chromedp.Evaluate` ejecuta un
+script (`internal/lightpanda/markdown.go`) que recorre el DOM nodo por nodo (`<h2>` → `##`,
+`<li>` → `-`, `<table>` → `| |`, `<a>` → `[texto](url)`) e ignora scripts, menús y formularios.
+
+**¿Y si la página es enorme?** No se le manda todo a la IA de golpe: `buscar_web` entrega la parte 1
+(15 000 caracteres) y avisa cuántas partes hay; la IA pide las siguientes con `leer_busqueda`.
+La página completa siempre queda guardada en `searches.markdown`.
+
+**¿Y los desplegables?** Muchas fichas técnicas esconden los datos en secciones que se abren con un
+clic. En el DOM los datos están, solo marcados como ocultos; por eso el convertidor no se salta lo
+oculto, y convierte las filas «etiqueta / valor» en `Cantidad de núcleos: 24`.

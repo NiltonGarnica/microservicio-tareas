@@ -40,7 +40,12 @@ roles (role), usuarios (user), proyectos (project), tareas (task), equipos (equi
 categorías de equipo (equipment-category) y miembros de proyecto (herramienta miembros).
 Usa SIEMPRE las herramientas para consultar, crear, modificar o eliminar; nunca inventes IDs ni resultados.
 Si no sabes qué campos lleva un recurso, llama primero a describir_api.
-Para leer o resumir una página web usa buscar_web con su URL.
+PÁGINAS WEB: para leer, resumir o preguntar algo de una página usa buscar_web con su URL; devuelve la
+página en Markdown. Si dice "parte 1 de N" y lo que buscas no está, sigue leyendo con leer_busqueda
+(mismo id, parte 2, 3...). Responde SOLO con lo que diga ese contenido, con los valores concretos
+(números, precios, medidas); si un dato no aparece en ninguna parte, dilo. Para fichas técnicas usa tablas.
+Si te piden COMPARAR varias páginas, llama a buscar_web una vez por cada URL y responde con una tabla
+Markdown comparativa (una fila por característica, una columna por página) y una conclusión corta.
 Al crear o reasignar una tarea con usuario, la API ya le envía un correo a su correo GUARDADO.
 Si piden enviar el aviso a un correo concreto distinto al guardado, después de crear la tarea usa
 notificar_tarea con correo_destino. Para otros mensajes usa enviar_correo.
@@ -191,7 +196,7 @@ func main() {
 		historial = append(historial, mensaje{Role: "user", Content: texto})
 
 		// 3) Bucle: el modelo puede pedir varias herramientas antes de responder.
-		for paso := 0; paso < 6; paso++ {
+		for paso := 0; paso < 10; paso++ {
 			resp, err := preguntarConReintentos(ctx, proveedores[actual], historial, herramientas)
 
 			// Switch automático: si este proveedor no tiene cupo o falla, probar el siguiente.

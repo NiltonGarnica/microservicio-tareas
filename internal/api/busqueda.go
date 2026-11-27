@@ -5,7 +5,7 @@ package api
 //	{"url": "https://...", "created_by_user_id": 1}
 //
 // 1. Valida la URL.
-// 2. Lightpanda (Docker) abre la página y extrae título, texto y enlaces.
+// 2. Lightpanda (Docker) abre la página y extrae título, texto, Markdown y enlaces.
 // 3. Guarda el resultado en la tabla searches (vía PostgREST).
 // 4. Responde 201 con el registro guardado.
 //
@@ -73,6 +73,7 @@ func (s *Servidor) buscar(rec Recurso) http.HandlerFunc {
 			"final_url":          pagina.URLFinal,
 			"title":              pagina.Titulo,
 			"content":            pagina.Texto,
+			"markdown":           pagina.Markdown,
 			"links":              pagina.Enlaces,
 			"created_by_user_id": usuario,
 		}
