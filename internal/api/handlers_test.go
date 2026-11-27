@@ -208,3 +208,12 @@ func TestSearchLightpandaApagado503(t *testing.T) {
 		t.Fatalf("esperaba 503, obtuve %d", rec.Code)
 	}
 }
+
+// Scalar y Postman a veces mandan una fila vacía ("&="): se ignora.
+func TestFiltroVacioSeIgnora(t *testing.T) {
+	f := &falsoPostgrest{status: 200, respuesta: `[]`}
+	r := probar(t, f, "GET", "/api/v1/chat-session?user_id=2&=&status=", "")
+	if r.Code != 200 || !strings.Contains(f.consulta, "user_id=eq.2") {
+		t.Fatalf("esperaba 200 filtrando por user_id; obtuve %d, consulta %q", r.Code, f.consulta)
+	}
+}

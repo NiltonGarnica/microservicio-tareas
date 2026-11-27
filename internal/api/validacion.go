@@ -156,6 +156,11 @@ func validarValor(c Campo, valor json.RawMessage) (any, error) {
 func filtrosLista(r *http.Request, rec Recurso) (url.Values, error) {
 	consulta := url.Values{}
 	for clave, valores := range r.URL.Query() {
+		// Parámetros vacíos ("?user_id=2&=" o "?status=") se ignoran: algunos
+		// clientes, como Scalar o Postman, mandan una fila vacía.
+		if strings.TrimSpace(clave) == "" || len(valores) == 0 || strings.TrimSpace(valores[0]) == "" {
+			continue
+		}
 		campo, ok := buscarCampo(rec.Filtros, clave)
 		if !ok {
 			if len(rec.Filtros) == 0 {
