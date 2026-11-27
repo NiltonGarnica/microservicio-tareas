@@ -14,7 +14,7 @@ import (
 type EnviarCorreoArgs struct {
 	UsuarioID int64  `json:"usuario_id" jsonschema:"ID del usuario destinatario (debe estar activo)"`
 	Asunto    string `json:"asunto" jsonschema:"asunto del correo"`
-	Mensaje   string `json:"mensaje" jsonschema:"texto del correo"`
+	Mensaje   string `json:"mensaje" jsonschema:"texto COMPLETO del correo; puede usar Markdown (tablas, listas, títulos, negritas), que se convierte a HTML"`
 	TareaID   *int64 `json:"tarea_id,omitempty" jsonschema:"ID de la tarea relacionada (opcional)"`
 	Correo    string `json:"correo_destino,omitempty" jsonschema:"correo al que enviar si el usuario pide uno distinto al guardado (opcional)"`
 }
@@ -26,8 +26,10 @@ type NotificarTareaArgs struct {
 
 func registrarCorreo(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
-		Name:        "enviar_correo",
-		Description: "Envía un correo (Brevo) a un usuario activo y lo registra. Llama a POST /api/v1/email.",
+		Name: "enviar_correo",
+		Description: "Envía un correo (Brevo) a un usuario activo y lo registra. Llama a POST /api/v1/email. " +
+			"El mensaje admite Markdown: las tablas, listas y negritas llegan con formato. " +
+			"Si te piden mandar un resultado (una tabla, una comparativa), copia el contenido COMPLETO, no un resumen.",
 	}, enviarCorreo)
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "notificar_tarea",

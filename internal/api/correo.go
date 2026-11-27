@@ -59,7 +59,8 @@ func (s *Servidor) enviarCorreo(rec Recurso) http.HandlerFunc {
 			return
 		}
 		texto := datos["message"].(string)
-		cuerpoHTML := "<p>" + strings.ReplaceAll(html.EscapeString(texto), "\n", "<br>") + "</p>"
+		// El mensaje puede venir en Markdown (tablas, listas, negritas): se convierte a HTML.
+		cuerpoHTML := envolverHTML(correo.MarkdownAHTML(texto))
 		var tarea any
 		if v, ok := datos["task_id"]; ok {
 			tarea = v
@@ -243,7 +244,7 @@ func plantillaTarea(t map[string]any, proyecto string) (asunto, cuerpoHTML, text
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "<h2>Nueva tarea asignada</h2><p><b>%s</b></p>", html.EscapeString(titulo))
 	if d := valor("description"); d != "—" {
-		fmt.Fprintf(&sb, "<p>%s</p>", strings.ReplaceAll(html.EscapeString(d), "\n", "<br>"))
+		sb.WriteString(correo.MarkdownAHTML(d))
 	}
 	sb.WriteString("<table>")
 	var tx strings.Builder
@@ -253,7 +254,7 @@ func plantillaTarea(t map[string]any, proyecto string) (asunto, cuerpoHTML, text
 		fmt.Fprintf(&tx, "%s: %s\n", f[0], f[1])
 	}
 	sb.WriteString("</table><p>— Microservicio de tareas</p>")
-	return asunto, sb.String(), tx.String()
+	return asunto, envolverHTML(sb.String()), tx.String()
 }
 
 func aEntero(v any) (int64, bool) {
@@ -275,4 +276,10 @@ func primeraFilaJSON(b []byte) (map[string]any, bool) {
 		return nil, false
 	}
 	return filas[0], true
+}
+
+// envolverHTML le da al correo una letra legible y un ancho cómodo.
+func envolverHTML(cuerpo string) string {
+	return `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:15px;line-height:1.5;color:#1f2328;max-width:760px">` +
+		cuerpo + `</div>`
 }
