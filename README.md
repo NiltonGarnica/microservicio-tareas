@@ -66,18 +66,23 @@ microservicio-tareas/
 ├── cmd/
 │   ├── api/main.go           # arranca el microservicio REST (lo ejecuta Air)
 │   ├── mcp/main.go           # servidor MCP por stdio (3 herramientas)
-│   ├── chat/                 # cliente MCP + OpenRouter/Gemini con switch (chat en la terminal)
+│   ├── chat/                 # cliente MCP + OpenRouter/Gemini con switch y contador de tokens
 │   └── mcp-prueba/main.go    # cliente MCP de prueba: lista herramientas y llama una
 ├── internal/
 │   ├── api/
 │   │   ├── recursos.go       # mapa ruta -> tabla y campos de cada recurso
-│   │   ├── handlers.go       # operaciones CRUD (34 rutas) y miembros de proyecto
+│   │   ├── handlers.go       # operaciones CRUD (55 rutas), miembros y avisos
 │   │   ├── validacion.go     # validación de IDs, JSON y filtros
 │   │   ├── errores.go        # traducción de errores de PostgreSQL a HTTP
 │   │   └── handlers_test.go  # pruebas automáticas
 │   ├── postgrest/cliente.go  # cliente HTTP hacia PostgREST
+│   ├── lightpanda/cliente.go # navegador Lightpanda por CDP (chromedp)
+│   ├── correo/brevo.go       # envío de correos con la API de Brevo
 │   └── config/config.go      # lectura de .env y variables de entorno
 ├── db/init/01_esquema.sql    # 7 tablas, enums, triggers y permisos de PostgREST
+├── db/init/02_tokens.sql     # tablas del contador de tokens (chat_sessions, llm_usage)
+├── db/init/03_busquedas.sql  # tabla searches (páginas leídas con Lightpanda)
+├── db/init/04_correos.sql    # tabla emails (correos enviados con Brevo)
 ├── docs/
 │   ├── modelo-er.md          # diagrama entidad-relación (Mermaid)
 │   ├── defensa.md            # guía para la defensa oral
@@ -157,13 +162,17 @@ Base: `http://localhost:8080/api/v1`
 | Equipamiento | `/equipment` | `equipments` | `category_id`\*, `asset_tag`\*, `brand`\*, `model`\*, `current_user_id`, `serial_number`, `specs` (objeto JSON), `status`, `purchase_date` |
 | Categorías de equipo | `/equipment-category` | `equipment_categories` | `name`\*, `description` |
 | Miembros de proyecto | `/project/{id}/member` | `project_members` | `user_id`\*, `role` |
+| Sesiones de chat | `/chat-session` | `chat_sessions` | `user_id` |
+| Búsquedas web (Lightpanda) | `/search` | `searches` | `url`\* (POST abre la página con Lightpanda); PATCH: `title`, `created_by_user_id` |
+| Correos (Brevo) | `/email` | `emails` | `user_id`\*, `subject`\*, `message`\*, `task_id` (POST envía el correo) |
+| Uso de tokens | `/llm-usage` | `llm_usage` | `session_id`\*, `provider`\*, `model`\*, `prompt_tokens`\*, `completion_tokens`\*, `tool_called`, `user_message`, `status`, `latency_ms` |
 
 - Fechas en formato `AAAA-MM-DD`. Los campos `id`, `created_at`, `updated_at`, `completed_at` y `joined_at` los pone la base de datos.
 - `password` se envía en texto plano; PostgreSQL guarda el hash bcrypt en `password_hash` y **la API nunca lo devuelve**.
 - Valores válidos: `status` de tarea `pendiente | en_progreso | completada`; `priority` `baja | media | alta`;
   `status` de equipo `disponible | asignado | en_mantenimiento | de_baja`; `role` de miembro `lider | miembro | observador`.
 
-Los 6 recursos con `id` simple tienen estas 5 rutas cada uno → **6 × 5 = 30**:
+Los 10 recursos con `id` simple tienen estas 5 rutas cada uno → **10 × 5 = 50**:
 
 | Operación CRUD | Método y ruta | Respuesta correcta |
 |---|---|---|
@@ -173,7 +182,7 @@ Los 6 recursos con `id` simple tienen estas 5 rutas cada uno → **6 × 5 = 30**
 | **U**pdate | `PATCH /api/v1/<recurso>/{id}` | `200` + registro modificado |
 | **D**elete | `DELETE /api/v1/<recurso>/{id}` | `200` + registro eliminado |
 
-`project_members` no tiene `id` (su clave es `project_id + user_id`), así que usa 4 rutas anidadas → **total 34**:
+`project_members` no tiene `id` (su clave es `project_id + user_id`), así que usa 4 rutas anidadas. Con `POST /task/{id}/notify` (aviso por correo) el **total es 55**:
 
 | Operación | Método y ruta |
 |---|---|
@@ -193,6 +202,9 @@ Filtros opcionales en las listas:
 | `GET /api/v1/equipment` | `category_id`, `current_user_id`, `status` |
 | `GET /api/v1/user` | `role_id`, `is_active` |
 | `GET /api/v1/project` | `owner_id`, `is_active` |
+| `GET /api/v1/llm-usage` | `session_id`, `provider`, `status` |
+| `GET /api/v1/search` | `created_by_user_id` |
+| `GET /api/v1/email` | `user_id`, `task_id`, `status` |
 
 Ejemplo: `GET /api/v1/task?project_id=3&status=pendiente`.
 
@@ -227,6 +239,88 @@ Invoke-RestMethod "$api/task?project_id=1&status=pendiente"
 Invoke-RestMethod -Method Patch -Uri "$api/task/1" -ContentType $json -Body '{"status":"completada"}'
 Invoke-RestMethod -Method Delete -Uri "$api/task/1"
 ```
+
+### Búsqueda web con Lightpanda (`POST /api/v1/search`)
+
+[Lightpanda](https://lightpanda.io) es un navegador *headless* (sin ventana) que corre en
+**Docker Desktop** como servidor **CDP** (Chrome DevTools Protocol) en el puerto 9222. La API Go se
+conecta con la librería [`chromedp`](https://github.com/chromedp/chromedp)
+(`internal/lightpanda/cliente.go`), abre la página (ejecutando su JavaScript) y extrae:
+
+- el **título**,
+- el **texto visible** (sin scripts ni estilos, hasta 20 000 caracteres),
+- los **enlaces** únicos (`[{"texto": "...", "url": "..."}]`, hasta 200).
+
+Todo se guarda en la tabla `searches`; `links_count` lo calcula PostgreSQL.
+
+```
+Cliente ──POST /api/v1/search──► API Go ──CDP (ws://127.0.0.1:9222)──► Lightpanda ──HTTP──► la página
+                                    └──────────────► PostgREST ──► PostgreSQL (tabla searches)
+```
+
+Levantar Lightpanda (una sola vez crea el contenedor; luego basta `docker start lightpanda`):
+
+```powershell
+docker run -d --name lightpanda -p 127.0.0.1:9222:9222 lightpanda/browser:nightly serve --host 0.0.0.0 --port 9222
+Invoke-RestMethod http://localhost:9222/json/version   # debe mostrar webSocketDebuggerUrl
+```
+
+Ejemplo:
+
+```powershell
+$cuerpo = '{"url":"https://niltongarnica.github.io/api-specs/","created_by_user_id":1}'
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/v1/search -ContentType "application/json" -Body $cuerpo
+```
+
+| Código | Cuándo |
+|---|---|
+| `201` | Página leída y guardada |
+| `400` | Falta `url` o no empieza con `http://` / `https://` |
+| `502` | Lightpanda no pudo cargar la página (no existe, puerto bloqueado...) |
+| `503` | El contenedor de Lightpanda está apagado |
+
+La herramienta MCP **`buscar_web(url)`** usa este endpoint y le devuelve a la IA un resumen
+(título, extracto de 3000 caracteres y hasta 30 enlaces) para no gastar demasiados tokens.
+
+### Correos con Brevo
+
+[Brevo](https://www.brevo.com) envía los correos. La API Go usa su **API HTTP** con una API key
+(`internal/correo/brevo.go`):
+
+```
+API Go ──POST https://api.brevo.com/v3/smtp/email (header api-key)──► Brevo ──SMTP──► bandeja del usuario
+```
+
+Aunque la ruta de Brevo se llama `smtp`, es una API HTTP con JSON: Brevo se encarga del SMTP.
+
+| Endpoint | Qué hace |
+|---|---|
+| `POST /api/v1/email` `{"user_id":1,"subject":"...","message":"...","task_id":5}` | Envía un correo a un usuario (a su correo guardado) |
+| `POST /api/v1/task/{id}/notify` | Envía al usuario asignado los datos de la tarea |
+| `"to_email": "otro@correo.com"` (opcional en los dos) | Envía a **otro correo** solo esa vez (el usuario igual debe existir y estar activo) |
+| **Automático** | Al **crear** una tarea con `assigned_to_user_id`, o al **reasignarla** con `PATCH`, se envía el aviso «Nueva tarea asignada» en segundo plano |
+| `GET /api/v1/email` | Historial de envíos (filtros `user_id`, `task_id`, `status`) |
+
+Reglas:
+
+- **Solo se envía a usuarios activos** (`users.is_active = true`); si está inactivo → `409`.
+- **Cada intento queda en la tabla `emails`** con `status = enviado` (y el `messageId` de Brevo)
+  o `fallido` (y el motivo).
+- Sin `BREVO_API_KEY`/`BREVO_SENDER_EMAIL` → `503`; API key incorrecta → `503`; otro error de Brevo → `502`.
+
+Configuración en `.env`:
+
+```
+BREVO_API_KEY=xkeysib-...
+BREVO_SENDER_EMAIL=correo-verificado@dominio.com
+BREVO_SENDER_NAME=Jhoel
+```
+
+El `BREVO_SENDER_EMAIL` tiene que estar **verificado como remitente** en Brevo
+(*Senders, Domains & Dedicated IPs*); si no, Brevo rechaza el envío.
+
+Herramientas MCP: **`enviar_correo(usuario_id, asunto, mensaje, tarea_id?)`** y
+**`notificar_tarea(tarea_id)`**.
 
 ## 8. Pruebas automáticas
 
@@ -272,7 +366,7 @@ Además, para que la IA tenga **CRUD completo sobre las 7 tablas**, hay herramie
 | `miembros` | `proyecto_id`, `accion` (listar/agregar/cambiar_rol/quitar), `usuario_id`, `rol` | `/api/v1/project/{id}/member` |
 
 `recurso` es uno de: `role`, `user`, `project`, `task`, `equipment`, `equipment-category`.
-Son pocas herramientas genéricas (y no 34) porque los modelos pequeños se confunden con listas largas.
+Son pocas herramientas genéricas (y no 55) porque los modelos pequeños se confunden con listas largas.
 En `cmd/chat`, `eliminar` y `miembros → quitar` **piden confirmación (s/n)** antes de ejecutarse.
 
 Si la API Go está apagada o devuelve un error (404, 409...), la herramienta responde con
@@ -363,6 +457,44 @@ go run .\cmd\chat
 ```
 
 Las líneas `[MCP]` muestran qué herramienta eligió el modelo y con qué argumentos.
+
+### Contador de tokens
+
+Cada respuesta del modelo trae cuántos **tokens** gastó (OpenRouter: `usage`; Gemini:
+`usageMetadata`). El chat (`cmd/chat/tokens.go`):
+
+1. Al abrir, crea una sesión con `POST /api/v1/chat-session` (opcional: `CHAT_USER_ID` en `.env`).
+2. Después de **cada** llamada al modelo muestra y guarda el consumo con `POST /api/v1/llm-usage`:
+   ```
+     [tokens] entrada 2840 · salida 65 · total sesión 2905 (1 llamadas)
+   ```
+   También guarda las llamadas fallidas (`status = error_429`, `error_503`…), así se ve cuándo saltó el switch.
+3. `/tokens` muestra el total de la sesión; al escribir `salir` también se muestra.
+
+Tablas (`db/init/02_tokens.sql`):
+
+| Tabla | Una fila por… | Campos clave |
+|---|---|---|
+| `chat_sessions` | cada vez que se abre el chat | `user_id` (FK → users, `ON DELETE SET NULL`), `started_at` |
+| `llm_usage` | cada llamada al modelo | `session_id` (FK, `ON DELETE CASCADE`), `provider`, `model`, `prompt_tokens`, `completion_tokens`, **`total_tokens` (columna generada)**, `tool_called`, `status`, `latency_ms` |
+
+Si tu base ya existía, aplica las tablas nuevas sin borrar nada:
+
+```powershell
+Get-Content db/init/02_tokens.sql | docker exec -i tareas-db psql -U postgres -d tareas
+```
+
+Consultas útiles:
+
+```sql
+-- Tokens por proveedor y modelo
+SELECT provider, model, COUNT(*) AS llamadas, SUM(total_tokens) AS tokens
+FROM api.llm_usage WHERE status = 'ok' GROUP BY provider, model;
+
+-- ¿Qué herramienta provoca llamadas más caras?
+SELECT tool_called, ROUND(AVG(prompt_tokens)) AS entrada_promedio
+FROM api.llm_usage WHERE status = 'ok' GROUP BY tool_called;
+```
 
 ## 10. Demostración guiada
 

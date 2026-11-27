@@ -12,8 +12,8 @@ Respuestas cortas para decir con tus palabras. Entre paréntesis, dónde mostrar
   cada equipo debe tener categoría, y miembros de proyecto (`/project/{id}/member`).
 
 Los 6 que tienen `id` usan 5 rutas cada uno (crear, listar, consultar por ID, modificar, eliminar)
-= 30. Miembros no tiene `id` propio (su clave es `project_id + user_id`), así que usa 4 rutas
-anidadas. **Total: 34 combinaciones de método y ruta.** Listar y consultar por ID son las dos formas
+= 30 (más 10 de las 2 tablas del contador de tokens = 40). Miembros no tiene `id` propio (su clave es `project_id + user_id`), así que usa 4 rutas
+anidadas. **Total: 44 combinaciones de método y ruta.** Listar y consultar por ID son las dos formas
 de la "R" (Read) de CRUD.
 (`internal/api/handlers.go`, función `NuevoRouter`.)
 
@@ -83,3 +83,27 @@ inicia el servidor como un proceso y habla con él por **stdio** usando JSON-RPC
 - **¿Qué pasa si PostgREST se cae?** La API responde 503 con un mensaje que lo explica; si se cae la API, el MCP devuelve un error que el asistente comunica.
 - **¿Qué son `authenticator` y `web_anon`?** PostgREST se conecta como `authenticator` y en cada petición cambia a `web_anon`, que solo tiene permisos de SELECT/INSERT/UPDATE/DELETE sobre las tablas del esquema `api` (y en `users` no puede leer `password_hash`).
 - **¿Productos y planillas?** Están fuera del alcance hasta definir qué representan; están anotados como preguntas pendientes en el README.
+
+## ¿Cómo cuentas los tokens?
+
+Cada respuesta del modelo trae su consumo (`usage` en OpenRouter, `usageMetadata` en Gemini).
+El chat lo muestra en la terminal y lo guarda con **mi propia API** (`POST /api/v1/llm-usage`):
+una fila por cada llamada al modelo, porque una pregunta puede provocar varias llamadas cuando el
+modelo usa herramientas. `total_tokens` es una **columna generada** por PostgreSQL
+(`prompt_tokens + completion_tokens`), así nunca queda mal sumada. También se guardan las llamadas
+fallidas (`error_429`), lo que permite ver cuándo se activó el switch de proveedor.
+
+## ¿Cómo envías los correos?
+
+Con **Brevo**, usando su **API HTTP** con una API key (`POST https://api.brevo.com/v3/smtp/email`,
+header `api-key`). Aunque la ruta dice "smtp", yo hablo HTTP/JSON; Brevo entrega el correo por SMTP.
+Cuando se crea o reasigna una tarea con un usuario, la API le avisa sola; también hay
+`POST /api/v1/email` y `POST /api/v1/task/{id}/notify`. Solo se envía a usuarios **activos**
+(`is_active`), y cada intento queda en la tabla `emails` como `enviado` (con el ID de Brevo) o
+`fallido` (con el motivo).
+
+## ¿Cómo lees páginas web?
+
+Con **Lightpanda**, un navegador headless en Docker que expone el protocolo **CDP** en el puerto
+9222. Mi API Go lo controla con la librería **chromedp**: abre la página, ejecuta su JavaScript y
+extrae título, texto y enlaces (`POST /api/v1/search`), y lo guarda en la tabla `searches`.
